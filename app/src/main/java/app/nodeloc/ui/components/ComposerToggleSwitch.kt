@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Icon
@@ -73,7 +74,7 @@ fun ComposerToggleSwitch(preview: Boolean, onToggle: () -> Unit, modifier: Modif
         // ::before 滑块,官网用 --tertiary-low(强调色的浅色调)
         Box(
             Modifier
-                .offset(x = knobOffset, y = EdgeInset)
+                .offset { IntOffset(knobOffset.roundToPx(), EdgeInset.roundToPx()) }
                 .size(KnobWidth, KnobHeight)
                 .clip(RoundedCornerShape(4.dp))
                 .background(nc.primary.copy(alpha = 0.18f)),

@@ -70,8 +70,8 @@ enum class MarkdownAction {
 @Composable
 fun MarkdownToolbar(
     onAction: (MarkdownAction) -> Unit,
-    previewMode: Boolean = false,
     modifier: Modifier = Modifier,
+    previewMode: Boolean = false,
 ) {
     val nc = LocalNodelocColors.current
     var headingMenu by remember { mutableStateOf(false) }

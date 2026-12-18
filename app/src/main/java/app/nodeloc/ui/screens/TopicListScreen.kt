@@ -314,7 +314,9 @@ private fun TopicRow(t: TopicDto, compact: Boolean, images: Boolean, onClick: ()
                 Text(listOfNotNull(author?.username, t.nodeName).joinToString("  ·  "), Modifier.weight(1f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
                     color = nc.onSurfaceVariant)
-                if (t.isPinned || t.featured) Text(if (t.isPinned) "置顶  " else "精选  ",
+                if (t.isPinned) Icon(painterResource(R.drawable.ic_pin), "置顶",
+                    Modifier.padding(end = 6.dp).size(14.dp), tint = nc.onSecondaryContainer)
+                if (t.featured) Text("精选  ",
                     style = MaterialTheme.typography.labelSmall, color = nc.onSecondaryContainer)
                 Text(SiteRepo.relativeTime(t.bumpedAt), style = MaterialTheme.typography.labelSmall, color = nc.onSurfaceVariant)
             }

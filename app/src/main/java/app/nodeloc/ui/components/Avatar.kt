@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlin.math.abs
 
@@ -24,7 +23,7 @@ private val Palette = listOf(
 )
 
 @Composable
-fun Avatar(name: String, url: String?, size: Dp = 44.dp, modifier: Modifier = Modifier) {
+fun Avatar(name: String, url: String?, size: Dp, modifier: Modifier = Modifier) {
     val c = Palette[abs(name.hashCode()) % Palette.size]
     Box(
         modifier = modifier

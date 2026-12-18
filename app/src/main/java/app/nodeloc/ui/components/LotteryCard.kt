@@ -69,10 +69,7 @@ private val StatusDrawnColor = Color(0xFF009966)
 private val OnCardText = Color.White
 private val OnCardTextMuted = Color(0xFFBBAFDA)
 
-/**
- * discourse-lottery 抽奖卡片:与 cooked 正文平行渲染(数据来自 post.lottery,不在 HTML 里)。
- * 覆盖参与购票(含"随缘")、发起者开奖/结束、已开奖中奖名单展示。
- */
+/** 抽奖卡片展示参与条件、购票进度和中奖名单。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LotteryCard(lottery: LotteryDto, modifier: Modifier = Modifier) {

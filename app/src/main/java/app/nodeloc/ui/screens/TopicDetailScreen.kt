@@ -433,7 +433,7 @@ fun TopicDetailScreen(
                                 Modifier.size(76.dp).background(nc.secondaryContainer, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.Lock, contentDescription = null, tint = nc.primary, modifier = Modifier.size(32.dp))
+                                Icon(androidx.compose.ui.res.painterResource(app.nodeloc.R.drawable.ic_lock_lc), contentDescription = null, tint = nc.primary, modifier = Modifier.size(32.dp))
                             }
                             Spacer(Modifier.height(16.dp))
                             Text(

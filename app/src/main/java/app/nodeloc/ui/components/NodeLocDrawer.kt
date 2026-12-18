@@ -72,6 +72,9 @@ fun NodeLocDrawer(
     onOpenProfile: (String) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenChat: () -> Unit = {},
+    onNode: (CategoryDto) -> Unit,
+    onTag: (String) -> Unit,
+    onHome: () -> Unit,
 ) {
     val nc = LocalNodelocColors.current
     // svg 解码由全局 ImageLoader(NodelocApp)提供
@@ -79,7 +82,6 @@ fun NodeLocDrawer(
     var tags by remember { mutableStateOf<List<TagDto>>(emptyList()) }
     var apps by remember { mutableStateOf<List<RecentAppDto>>(emptyList()) }
     val me by SessionRepo.currentUser.collectAsState()
-    var showLogout by remember { mutableStateOf(false) }
     var showAllApps by remember { mutableStateOf(false) }
     var showAllNodes by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -89,7 +91,7 @@ fun NodeLocDrawer(
         nodes = if (sidebarIds.isNotEmpty()) {
             allCategories.filter { it.id in sidebarIds }.sortedBy { it.position }
         } else {
-            allCategories.filter { !it.uploadedLogo?.url.isNullOrBlank() }.sortedBy { it.position }.take(14)
+            allCategories.sortedWith(compareByDescending<CategoryDto> { it.joined }.thenByDescending { it.topicCount })
         }
         val sidebarTagNames = me?.sidebarTags.orEmpty()
         tags = if (sidebarTagNames.isNotEmpty()) {
@@ -178,7 +180,7 @@ fun NodeLocDrawer(
             NavigationDrawerItem(
                 label = { Text("话题", fontWeight = FontWeight.Bold) },
                 selected = true,
-                onClick = onClose,
+                onClick = { onClose(); onHome() },
                 icon = { androidx.compose.material3.Icon(Icons.Filled.Home, contentDescription = null) },
                 colors = NavigationDrawerItemDefaults.colors(
                     selectedContainerColor = nc.secondaryContainer,
@@ -186,17 +188,11 @@ fun NodeLocDrawer(
                     selectedIconColor = nc.primary,
                 ),
             )
-            DrawerEntry("更多", Icons.Filled.MoreVert, onClose)
             DrawerEntry("聊天", Icons.AutoMirrored.Filled.Chat) {
                 onClose()
                 onOpenChat()
             }
             HorizontalDivider(Modifier.padding(vertical = 10.dp), color = nc.outlineVariant)
-
-            DrawerSectionTitle("资源")
-            DrawerEntry("关于 NodeLoc", Icons.Filled.Info, onClose)
-            DrawerEntry("常见问题", Icons.Filled.Info, onClose)
-            DrawerEntry("开放登录", Icons.Filled.Info, onClose)
 
             if (apps.isNotEmpty()) {
                 DrawerSectionTitle("小程序")
@@ -214,50 +210,33 @@ fun NodeLocDrawer(
             }
 
             DrawerSectionTitle("节点")
-            val visibleNodes = nodes.take(if (showAllNodes) nodes.size else 14)
+            val visibleNodes = nodes.take(12)
             visibleNodes.forEach { cat ->
                 CategoryEntry(
                     text = cat.name,
                     color = hexColor(cat.color),
                     logoUrl = cat.uploadedLogo?.url?.let { absoluteUrl(it, DiscourseApi.BASE) },
-                    onClick = onClose,
+                    onClick = { onClose(); onNode(cat) },
                 )
             }
-            if (nodes.size > 14) {
-                DrawerEntry(if (showAllNodes) "收起" else "查看更多", Icons.Filled.MoreVert) { showAllNodes = !showAllNodes }
+            if (nodes.size > 12) {
+                DrawerEntry("搜索全部节点", Icons.Filled.MoreVert) { showAllNodes = true }
             }
 
             if (tags.isNotEmpty()) {
                 DrawerSectionTitle("标签")
                 tags.forEach { tag ->
-                    DrawerEntry(tag.name, Icons.Filled.Info, onClose)
+                    DrawerEntry("#" + tag.name, Icons.Filled.Info) { onClose(); onTag(tag.name) }
                 }
-                DrawerEntry("所有标签", Icons.Filled.Info, onClose)
             }
         }
     }
 
-    if (showLogout) {
-        AlertDialog(
-            onDismissRequest = { showLogout = false },
-            title = { Text("退出登录") },
-            text = { Text("确定要退出当前账号吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showLogout = false
-                        scope.launch {
-                            SessionRepo.logout()
-                            onClose()
-                        }
-                    },
-                ) { Text("退出", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogout = false }) { Text("取消") }
-            },
-        )
-    }
+    if (showAllNodes) CategoryPickerSheet(nodes, onDismiss = { showAllNodes = false }, onPick = {
+        showAllNodes = false
+        onClose()
+        onNode(it)
+    })
 }
 
 @Composable

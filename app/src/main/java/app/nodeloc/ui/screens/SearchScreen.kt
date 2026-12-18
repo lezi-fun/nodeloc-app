@@ -44,7 +44,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -66,9 +65,6 @@ import app.nodeloc.ui.components.LoadingMark
 import app.nodeloc.ui.theme.LocalNodelocColors
 import app.nodeloc.util.hexColor
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -79,46 +75,18 @@ private sealed interface SearchState {
     data class Failed(val code: Int, val message: String) : SearchState
 }
 
-/**
- * 高级筛选器,字段与官网全页搜索一致;序列化后经 rememberSaveable 保存。
- * 全部为默认值时视为"快速搜索",查询词不加任何语法(与主页搜索一致)。
- */
+/** 筛选当前搜索结果，修改条件时无需重复请求。 */
 @Serializable
 data class AdvancedFilters(
     val searchType: String = "", // "" = 话题/帖子, "categories" = 节点/标签, "users" = 用户
     val categorySlug: String = "",
-    val tags: String = "",
-    val inFilter: String = "",
-    val status: String = "",
     val author: String = "",
-    val dateMode: String = "", // "before" / "after"
-    val date: String = "",     // yyyy-MM-dd
     val minReplies: String = "",
-    val minViews: String = "",
     val order: String = "",
     val postsOnly: Boolean = false, // 类型下拉:话题/帖子
 ) {
     val isDefault: Boolean
         get() = this == AdvancedFilters()
-
-    /** 拼接为 Discourse 搜索语法,追加在关键词之后 */
-    fun toQuerySuffix(): String {
-        if (isDefault) return ""
-        val sb = StringBuilder()
-        if (inFilter.isNotBlank()) sb.append(" in:").append(inFilter)
-        if (status.isNotBlank()) sb.append(" status:").append(status)
-        tags.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
-            .forEach { sb.append(" tag:").append(it) }
-        if (categorySlug.isNotBlank()) sb.append(" category:").append(categorySlug)
-        if (author.isNotBlank()) sb.append(" @").append(author.trim())
-        if (date.isNotBlank() && (dateMode == "before" || dateMode == "after")) {
-            sb.append(' ').append(dateMode).append(':').append(date)
-        }
-        minReplies.toIntOrNull()?.takeIf { it > 0 }?.let { sb.append(" min_post_count:").append(it) }
-        minViews.toIntOrNull()?.takeIf { it > 0 }?.let { sb.append(" min_views:").append(it) }
-        if (order.isNotBlank()) sb.append(" order:").append(order)
-        return sb.toString()
-    }
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -132,7 +100,7 @@ data class AdvancedFilters(
 }
 
 @Composable
-fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProfile: (String) -> Unit) {
+fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProfile: (String) -> Unit, onNode: (CategoryDto) -> Unit) {
     val nc = LocalNodelocColors.current
     val focusRequester = remember { FocusRequester() }
     var query by rememberSaveable { mutableStateOf("") }
@@ -149,34 +117,45 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
     }
 
     LaunchedEffect(Unit) {
-        catMap = runCatching { SiteRepo.categories() }.getOrDefault(emptyMap<Int, CategoryDto>())
         focusRequester.requestFocus()
+        catMap = SiteRepo.categories()
     }
 
-    // 输入防抖 400ms 后自动搜索;collectLatest 取消上一次未完成请求。
-    // 关键词与高级筛选任一变化都会触发;无筛选时保持主页快速搜索的默认配置。
-    LaunchedEffect(Unit) {
-        combine(snapshotFlow { query }, snapshotFlow { adv }) { q, f -> q to f }
-            .debounce(400L)
-            .collectLatest { (raw, filters) ->
-                val term = raw.trim()
-                when {
-                    term.isEmpty() -> state = SearchState.Idle
-                    else -> {
-                        state = SearchState.Loading
-                        try {
-                            val result = DiscourseApi.search(term + filters.toQuerySuffix(), filters.searchType)
-                            state = SearchState.Ready(result)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: ApiException) {
-                            state = SearchState.Failed(e.code, e.message ?: "网络错误")
-                        } catch (e: Throwable) {
-                            state = SearchState.Failed(0, e.message ?: "网络错误")
-                        }
-                    }
-                }
+    LaunchedEffect(query.trim()) {
+        val term = query.trim()
+        if (term.isEmpty()) {
+            state = SearchState.Idle
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(350)
+        state = SearchState.Loading
+        state = try {
+            SearchState.Ready(DiscourseApi.search(term))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            SearchState.Failed(e.code, e.message ?: "网络错误")
+        } catch (e: Exception) {
+            SearchState.Failed(0, e.message ?: "网络错误")
+        }
+    }
+
+    val filtered = remember(state, adv, catMap) {
+        val result = (state as? SearchState.Ready)?.result
+        if (result == null || adv.isDefault || adv.searchType.isNotBlank()) state
+        else {
+            val matches = result.topics.filter { topic ->
+                (adv.categorySlug.isBlank() || catMap[topic.categoryId]?.slug == adv.categorySlug) &&
+                    (adv.author.isBlank() || topic.author?.username.equals(adv.author.trim().removePrefix("@"), true)) &&
+                    (topic.postsCount - 1 >= (adv.minReplies.toIntOrNull() ?: 0))
             }
+            val sorted = when (adv.order) {
+                "latest", "latest_topic" -> matches.sortedByDescending { it.bumpedAt }
+                "replies" -> matches.sortedByDescending { it.postsCount }
+                else -> matches
+            }
+            SearchState.Ready(result.copy(topics = sorted))
+        }
     }
 
     Column(Modifier.fillMaxSize().background(nc.background)) {
@@ -213,15 +192,16 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
             DropdownField(
                 header = "话题/帖子",
                 options = listOf(
-                    "" to "话题/帖子",
-                    "categories" to "节点/标签",
+                    "" to "话题",
+                    "posts" to "帖子",
+                    "categories" to "节点",
                     "users" to "用户",
                 ),
                 selectedValue = adv.searchType,
-                onSelect = { v -> updateFilters(adv.copy(searchType = v ?: "")) },
+                onSelect = { v -> updateFilters(AdvancedFilters(searchType = v ?: "", postsOnly = v == "posts")); advOpen = false },
             )
             Spacer(Modifier.height(8.dp))
-            // 高级筛选器折叠条
+            if (adv.searchType.isBlank()) {
             Surface(
                 onClick = { advOpen = !advOpen },
                 shape = RoundedCornerShape(21.dp),
@@ -235,7 +215,7 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        if (adv.isDefault) "高级筛选器" else "高级筛选器(已启用)",
+                        if (adv.isDefault) "筛选当前结果" else "筛选当前结果 · 已启用",
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (adv.isDefault) nc.onBackground else nc.primary,
                     )
@@ -254,9 +234,10 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
                     onChange = ::updateFilters,
                 )
             }
+            }
         }
 
-        when (val s = state) {
+        when (val s = filtered) {
             SearchState.Idle -> Box(
                 Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -292,13 +273,13 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
                 val hasResults = when (adv.searchType) {
                     "users" -> s.result.users.isNotEmpty()
                     "categories" -> s.result.categories.isNotEmpty()
-                    else -> s.result.topics.isNotEmpty() || s.result.posts.isNotEmpty()
+                    else -> if (adv.postsOnly) s.result.posts.isNotEmpty() else s.result.topics.isNotEmpty()
                 }
                 if (!hasResults) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         val emptyText = when (adv.searchType) {
                             "users" -> "没有找到相关用户"
-                            "categories" -> "没有找到相关节点或标签"
+                            "categories" -> "没有找到相关节点"
                             else -> "没有找到相关话题"
                         }
                         Text(emptyText, color = nc.onSurfaceVariant)
@@ -319,10 +300,8 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
                                         header = "相关度",
                                         options = listOf(
                                             "" to "相关度",
-                                            "latest_topic" to "最新话题",
                                             "latest" to "最新发帖",
-                                            "likes" to "最多点赞",
-                                            "views" to "最多浏览",
+                                            "replies" to "最多回复",
                                         ),
                                         selectedValue = adv.order,
                                         onSelect = { v -> updateFilters(adv.copy(order = v ?: "")) },
@@ -333,14 +312,14 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
                         }
                         when (adv.searchType) {
                             "users" -> {
-                                items(s.result.users, key = { "u${it.id}" }) { user ->
+                                items(s.result.users, key = { "u${it.username}" }) { user ->
                                     UserResultRow(user = user, onOpenProfile = onOpenProfile)
                                     HorizontalDivider(color = nc.outlineVariant)
                                 }
                             }
                             "categories" -> {
                                 items(s.result.categories, key = { "c${it.id}" }) { category ->
-                                    CategoryResultRow(category = category, onClick = { /* TODO: 打开分类页面 */ })
+                                    CategoryResultRow(category = category, onClick = { onNode(category) })
                                     HorizontalDivider(color = nc.outlineVariant)
                                 }
                             }
@@ -352,7 +331,7 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
                                             post = post,
                                             topicTitle = s.result.topics.firstOrNull { it.id == post.topicId }?.title.orEmpty(),
                                             onClick = {
-                                                s.result.topics.firstOrNull { it.id == post.topicId }?.let(onOpenTopic)
+                                                onOpenTopic(s.result.topics.firstOrNull { it.id == post.topicId } ?: TopicDto(post.topicId, ""))
                                             },
                                         )
                                         HorizontalDivider(color = nc.outlineVariant)
@@ -378,7 +357,7 @@ fun SearchScreen(onBack: () -> Unit, onOpenTopic: (TopicDto) -> Unit, onOpenProf
     }
 }
 
-/** 官网风格高级筛选面板:分类/标签/仅返回/话题状态/发帖人/时间/最小回复/最小浏览 */
+/** 筛选本次返回的话题，避免将旧版搜索语法拼进关键词。 */
 @Composable
 private fun AdvancedPanel(
     filters: AdvancedFilters,
@@ -394,40 +373,6 @@ private fun AdvancedPanel(
             onSelect = { v -> onChange(filters.copy(categorySlug = v ?: "")) },
         )
         OutlinedTextField(
-            value = filters.tags,
-            onValueChange = { onChange(filters.copy(tags = it)) },
-            singleLine = true,
-            placeholder = { Text("拥有该标签(逗号分隔)", color = nc.onSurfaceVariant) },
-            shape = RoundedCornerShape(21.dp),
-            colors = fieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        DropdownField(
-            header = "仅返回话题/帖子…",
-            options = listOf(
-                "" to "仅返回话题/帖子…",
-                "solved" to "已解决",
-                "unsolved" to "未解决",
-                "pinned" to "已置顶",
-                "first" to "仅首帖",
-                "seen" to "已看过",
-                "unseen" to "未看过",
-            ),
-            selectedValue = filters.inFilter,
-            onSelect = { v -> onChange(filters.copy(inFilter = v ?: "")) },
-        )
-        DropdownField(
-            header = "话题状态",
-            options = listOf(
-                "" to "任意",
-                "open" to "开放",
-                "closed" to "关闭",
-                "archived" to "归档",
-            ),
-            selectedValue = filters.status,
-            onSelect = { v -> onChange(filters.copy(status = v ?: "")) },
-        )
-        OutlinedTextField(
             value = filters.author,
             onValueChange = { onChange(filters.copy(author = it)) },
             singleLine = true,
@@ -437,43 +382,11 @@ private fun AdvancedPanel(
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DropdownField(
-                header = "时间",
-                options = listOf(
-                    "" to "发布时间",
-                    "before" to "早于",
-                    "after" to "晚于",
-                ),
-                selectedValue = filters.dateMode,
-                onSelect = { v -> onChange(filters.copy(dateMode = v ?: "")) },
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-                value = filters.date,
-                onValueChange = { onChange(filters.copy(date = it)) },
-                singleLine = true,
-                placeholder = { Text("yyyy-MM-dd", color = nc.onSurfaceVariant) },
-                shape = RoundedCornerShape(21.dp),
-                colors = fieldColors(),
-                modifier = Modifier.weight(1.3f),
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = filters.minReplies,
                 onValueChange = { v -> onChange(filters.copy(minReplies = v.filter(Char::isDigit).take(5))) },
                 singleLine = true,
                 placeholder = { Text("最少回复", color = nc.onSurfaceVariant) },
-                shape = RoundedCornerShape(21.dp),
-                colors = fieldColors(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-                value = filters.minViews,
-                onValueChange = { v -> onChange(filters.copy(minViews = v.filter(Char::isDigit).take(6))) },
-                singleLine = true,
-                placeholder = { Text("最少浏览", color = nc.onSurfaceVariant) },
                 shape = RoundedCornerShape(21.dp),
                 colors = fieldColors(),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),

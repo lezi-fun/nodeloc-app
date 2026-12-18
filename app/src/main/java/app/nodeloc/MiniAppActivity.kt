@@ -22,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import app.nodeloc.data.SessionStore
 import app.nodeloc.ui.theme.NodelocTheme
 
 /**
@@ -103,29 +102,13 @@ fun MiniAppWebView(
     AndroidView(
         factory = { context ->
             WebView(context).apply {
-                // 设置 Cookie
-                val cookieManager = CookieManager.getInstance()
-                cookieManager.setAcceptCookie(true)
-                cookieManager.setAcceptThirdPartyCookies(this@apply, true)
-
-                // 注入登录 Cookie
-                val tCookie = SessionStore.tCookie
-                val sessionCookie = SessionStore.sessionCookie
-                if (!tCookie.isNullOrBlank()) {
-                    cookieManager.setCookie("https://www.nodeloc.com", "_t=$tCookie")
-                }
-                if (!sessionCookie.isNullOrBlank()) {
-                    cookieManager.setCookie("https://www.nodeloc.com", "_forum_session=$sessionCookie")
-                }
-                cookieManager.flush()
-
                 // WebView 设置
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     databaseEnabled = true
                     cacheMode = WebSettings.LOAD_DEFAULT
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     userAgentString = WebSettings.getDefaultUserAgent(context)
 
                     // 安全设置

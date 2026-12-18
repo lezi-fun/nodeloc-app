@@ -4,6 +4,7 @@ import app.nodeloc.data.model.CategoryDto
 import app.nodeloc.data.model.PostActionTypeDto
 import app.nodeloc.data.model.TagDto
 import app.nodeloc.util.absoluteUrl
+import kotlinx.coroutines.sync.withLock
 import java.time.OffsetDateTime
 import java.time.temporal.ChronoUnit
 
@@ -14,9 +15,25 @@ object SiteRepo {
     @Volatile private var postActionTypes: List<PostActionTypeDto>? = null
     @Volatile private var popularApps: List<app.nodeloc.data.model.RecentAppDto>? = null
 
-    private suspend fun loadSite() {
+    private val mutex = kotlinx.coroutines.sync.Mutex()
+    fun invalidate() {
+        categories = null
+        topTags = null
+        postActionTypes = null
+        popularApps = null
+    }
+
+    private suspend fun loadSite(): Unit = mutex.withLock {
+        val session = SessionStore.token
         if (categories != null && topTags != null && postActionTypes != null) return
-        val site = runCatching { DiscourseApi.site() }.getOrNull() ?: return
+        val site = try {
+            DiscourseApi.site()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return@withLock
+        }
+        if (session != SessionStore.token) return@withLock
         categories = site.categories.associateBy { it.id }
         topTags = site.topTags
         postActionTypes = site.postActionTypes

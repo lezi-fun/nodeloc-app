@@ -41,6 +41,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.nodeloc.data.DiscourseApi
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import app.nodeloc.data.SiteRepo
 import app.nodeloc.data.model.BadgeStyleDto
 import app.nodeloc.data.model.UserActionDto
@@ -71,9 +74,9 @@ fun UserProfileScreen(username: String, onBack: () -> Unit, onOpenTopic: (Long) 
     LaunchedEffect(username) {
         state = ProfileState.Loading
         try {
-            val profile = DiscourseApi.userProfile(username)
-            val summary = runCatching { DiscourseApi.userSummary(username) }.getOrNull()
-            val badgeStyles = runCatching { DiscourseApi.badgeStyles() }.getOrDefault(emptyList())
+            val (profile, summary) = DiscourseApi.profile(username)
+            val badgeStyles = emptyList<BadgeStyleDto>()
+            state = ProfileState.Ready(profile, summary, badgeStyles, emptyList())
             val actions = runCatching { DiscourseApi.userActions(username) }.getOrDefault(emptyList())
             state = ProfileState.Ready(profile, summary, badgeStyles, actions)
         } catch (e: Throwable) {
@@ -162,24 +165,30 @@ private fun ProfileContent(state: ProfileState.Ready, onOpenTopic: (Long) -> Uni
                 }
                 Spacer(Modifier.height(14.dp))
 
-                // 发私信按钮
-                Button(
-                    onClick = onSendMessage,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = nc.primary,
-                        contentColor = nc.onPrimary
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.padding(vertical = 8.dp)
-                ) {
-                    Icon(Icons.Filled.Email, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("发私信")
+                val me by app.nodeloc.data.SessionRepo.currentUser.collectAsState()
+                if (me != null && me?.id?.toLong() != profile.id) {
+                    val scope = rememberCoroutineScope()
+                    var following by remember(profile.id) { mutableStateOf(profile.following) }
+                    var busy by remember { mutableStateOf(false) }
+                    var error by remember { mutableStateOf<String?>(null) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(enabled = !busy, onClick = {
+                            busy = true
+                            error = null
+                            scope.launch {
+                                runCatching { DiscourseApi.follow(profile.username, !following) }
+                                    .onSuccess { following = !following }
+                                    .onFailure { error = it.message ?: "关注失败" }
+                                busy = false
+                            }
+                        }) { Text(if (busy) "处理中…" else if (following) "取消关注" else "关注") }
+                        if (profile.canMessage) androidx.compose.material3.OutlinedButton(onClick = onSendMessage) { Text("发私信") }
+                    }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
-
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    StatChip("能量", profile.gamificationScore.toString())
+                    StatChip("正在关注", profile.totalFollowing.toString())
                     StatChip("徽章", profile.badgeCount.toString())
                     StatChip("关注者", profile.totalFollowers.toString())
                 }
@@ -195,12 +204,10 @@ private fun ProfileContent(state: ProfileState.Ready, onOpenTopic: (Long) -> Uni
                     val stats = listOf(
                         "创建话题" to summary.topicCount.toString(),
                         "创建帖子" to summary.postCount.toString(),
-                        "已送出赞" to summary.likesGiven.toString(),
-                        "已收到赞" to summary.likesReceived.toString(),
-                        "已读帖子" to summary.postsReadCount.toString(),
+                        "获得投票" to summary.likesReceived.toString(),
                         "访问天数" to summary.daysVisited.toString(),
                     )
-                    stats.chunked(3).forEach { row ->
+                    stats.chunked(2).forEach { row ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                             row.forEach { (label, value) ->
                                 Column(Modifier.weight(1f)) {

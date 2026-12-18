@@ -62,6 +62,7 @@ private sealed interface NotificationsState {
 fun NotificationsScreen(
     onBack: () -> Unit,
     onOpenTopic: (Long) -> Unit,
+    onOpenChat: () -> Unit,
 ) {
     val nc = LocalNodelocColors.current
     val scope = rememberCoroutineScope()
@@ -108,7 +109,7 @@ fun NotificationsScreen(
                         SessionRepo.refresh()
                     }
             }
-            notification.topicId?.let(onOpenTopic)
+            if (notification.kind == "message") onOpenChat() else notification.topicId?.let(onOpenTopic)
         }
     }
 
@@ -190,6 +191,7 @@ fun UserNotificationsMenu(
     onDismissRequest: () -> Unit,
     onViewAll: () -> Unit,
     onOpenTopic: (Long) -> Unit,
+    onOpenChat: () -> Unit,
 ) {
     val nc = LocalNodelocColors.current
     val scope = rememberCoroutineScope()
@@ -237,7 +239,7 @@ fun UserNotificationsMenu(
                         SessionRepo.refresh()
                     }
             }
-            notification.topicId?.let(onOpenTopic)
+            if (notification.kind == "message") onOpenChat() else notification.topicId?.let(onOpenTopic)
         }
     }
 

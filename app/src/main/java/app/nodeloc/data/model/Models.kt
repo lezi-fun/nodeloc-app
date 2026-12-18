@@ -205,6 +205,13 @@ data class TopicDto(
     @SerialName("read_permission_trust_level") val readPermissionTrustLevel: Int? = null,
     val posters: List<PosterRef> = emptyList(),
     @Serializable(with = TagDtoListSerializer::class) val tags: List<TagDto> = emptyList(),
+    val excerpt: String? = null,
+    val unreadCount: Int = 0,
+    val featured: Boolean = false,
+    val nodeName: String? = null,
+    val cover: String? = null,
+    val author: UserDto? = null,
+    val savedPostId: Long? = null,
 ) {
     val isPinned get() = pinned || pinnedGlobally
 }
@@ -221,6 +228,8 @@ data class TopicDetailDto(
     @SerialName("is_post_voting") val isPostVoting: Boolean = false,
     @SerialName("post_stream") val postStream: PostStreamDto = PostStreamDto(),
     @Serializable(with = TagDtoListSerializer::class) val tags: List<TagDto> = emptyList(),
+    val canReply: Boolean = true,
+    val following: Boolean = false,
 )
 
 @Serializable
@@ -347,6 +356,9 @@ data class LotteryDto(
     @SerialName("can_close") val canClose: Boolean? = null,
     val participants: List<LotteryParticipantDto> = emptyList(),
     val winners: List<LotteryWinnerDto> = emptyList(),
+    val postId: Long = 0,
+    val membersOnly: Boolean = false,
+    val viewerIsMember: Boolean? = null,
 ) {
     val isOpen get() = status == "open"
     val isDrawn get() = status == "drawn"
@@ -503,6 +515,10 @@ data class PostDto(
     @SerialName("can_permanently_delete") val canPermanentlyDelete: Boolean = false,
     /** 发帖设备信息显示文本(如"Pixel 8 Pro"),由服务端根据发帖时提交的设备信息生成 */
     @SerialName("mobile_source") val mobileSource: String? = null,
+    val nickname: String? = null,
+    val originalHtml: String? = null,
+    val titleStyle: BadgeStyleDto? = null,
+    val polls: List<app.nodeloc.data.v1.ApiPoll> = emptyList(),
 ) {
     /** 徽章文案:管理员 → ADMIN,版主 → MOD,其余职员 → STAFF,普通用户无。 */
     val staffBadge: String?
@@ -548,6 +564,7 @@ data class CategoryDto(
     /** 非空表示这是某个顶级节点下的子节点 */
     @SerialName("parent_category_id") val parentCategoryId: Int? = null,
     @SerialName("topic_count") val topicCount: Int = 0,
+    val joined: Boolean = false,
 )
 
 @Serializable
@@ -608,6 +625,8 @@ data class UserProfileDto(
     @SerialName("gamification_score") val gamificationScore: Long = 0,
     @SerialName("total_followers") val totalFollowers: Int = 0,
     @SerialName("total_following") val totalFollowing: Int = 0,
+    val following: Boolean = false,
+    val canMessage: Boolean = true,
 )
 
 /** GET /u/{username}/summary.json 响应的顶层容器 */
@@ -685,6 +704,7 @@ data class NotificationDto(
     @SerialName("acting_user_avatar_template") val actingUserAvatarTemplate: String? = null,
     @SerialName("acting_user_name") val actingUserName: String? = null,
     val data: NotificationDataDto = NotificationDataDto(),
+    val kind: String = "",
 )
 
 @Serializable

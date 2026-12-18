@@ -69,10 +69,7 @@ private val StatusDrawnColor = Color(0xFF009966)
 private val OnCardText = Color.White
 private val OnCardTextMuted = Color(0xFFBBAFDA)
 
-/**
- * discourse-lottery 抽奖卡片:与 cooked 正文平行渲染(数据来自 post.lottery,不在 HTML 里)。
- * 覆盖参与购票(含"随缘")、发起者开奖/结束、已开奖中奖名单展示。
- */
+/** 抽奖卡片展示参与条件、购票进度和中奖名单。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LotteryCard(lottery: LotteryDto, modifier: Modifier = Modifier) {
@@ -84,9 +81,16 @@ fun LotteryCard(lottery: LotteryDto, modifier: Modifier = Modifier) {
     var randomHoldProgress by remember(lottery.id) { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
 
+    var pending by remember(state.id) { mutableStateOf<Pair<Int, String>?>(null) }
+    fun ticketKey(count: Int): String {
+        pending?.takeIf { it.first == count }?.let { return it.second }
+        return java.util.UUID.randomUUID().toString().also { pending = count to it }
+    }
+
     fun refresh() {
         scope.launch {
-            runCatching { DiscourseApi.lottery(state.id) }.onSuccess { state = it }
+            runCatching { DiscourseApi.lottery(state.postId) }.onSuccess { it?.let { fresh -> state = fresh } }
+                .onFailure { errorMsg = "已参与，请重新打开话题查看结果" }
         }
     }
 
@@ -191,7 +195,9 @@ fun LotteryCard(lottery: LotteryDto, modifier: Modifier = Modifier) {
                 Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFF8A80))
             }
 
-            if (state.isOpen) {
+            if (state.isOpen && state.membersOnly && state.viewerIsMember != true) {
+                Text("仅限已加入该节点的用户参与", color = OnCardText)
+            } else if (state.isOpen) {
                 val limits = lotteryPurchaseLimits(state)
                 Spacer(Modifier.height(14.dp))
                 if (buyOpen) {
@@ -216,8 +222,8 @@ fun LotteryCard(lottery: LotteryDto, modifier: Modifier = Modifier) {
                             if (!limits.canPurchase) return@BuyPopover
                             busy = true; errorMsg = null
                             scope.launch {
-                                runCatching { DiscourseApi.lotteryParticipate(state.id, quantity, random = false) }
-                                    .onSuccess { r -> if (r.success) { buyOpen = false; refresh() } else errorMsg = r.message ?: "参与失败" }
+                                runCatching { DiscourseApi.lotteryParticipate(state.id, quantity, false, ticketKey(quantity)) }
+                                    .onSuccess { pending = null; buyOpen = false; refresh() }
                                     .onFailure { errorMsg = it.message ?: "参与失败" }
                                 busy = false
                             }
@@ -226,8 +232,8 @@ fun LotteryCard(lottery: LotteryDto, modifier: Modifier = Modifier) {
                             if (!limits.canPurchase) return@BuyPopover
                             busy = true; errorMsg = null
                             scope.launch {
-                                runCatching { DiscourseApi.lotteryParticipate(state.id, quantity, random = true) }
-                                    .onSuccess { r -> if (r.success) { buyOpen = false; refresh() } else errorMsg = r.message ?: "参与失败" }
+                                runCatching { DiscourseApi.lotteryParticipate(state.id, quantity, true, ticketKey(0)) }
+                                    .onSuccess { pending = null; buyOpen = false; refresh() }
                                     .onFailure { errorMsg = it.message ?: "参与失败" }
                                 busy = false
                             }
@@ -252,39 +258,6 @@ fun LotteryCard(lottery: LotteryDto, modifier: Modifier = Modifier) {
                     }
                 }
 
-                if (state.canDraw == true || state.canClose == true) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.canDraw == true) {
-                            OutlinedButton(
-                                enabled = !busy,
-                                onClick = {
-                                    busy = true; errorMsg = null
-                                    scope.launch {
-                                        runCatching { DiscourseApi.lotteryDraw(state.id) }
-                                            .onSuccess { r -> if (r.success) refresh() else errorMsg = r.message ?: "开奖失败" }
-                                            .onFailure { errorMsg = it.message ?: "开奖失败" }
-                                        busy = false
-                                    }
-                                },
-                            ) { Text("立即开奖", color = OnCardText) }
-                        }
-                        if (state.canClose == true) {
-                            TextButton(
-                                enabled = !busy,
-                                onClick = {
-                                    busy = true; errorMsg = null
-                                    scope.launch {
-                                        runCatching { DiscourseApi.lotteryClose(state.id) }
-                                            .onSuccess { r -> if (r.success) refresh() else errorMsg = r.message ?: "结束失败" }
-                                            .onFailure { errorMsg = it.message ?: "结束失败" }
-                                        busy = false
-                                    }
-                                },
-                            ) { Text("结束抽奖", color = OnCardTextMuted) }
-                        }
-                    }
-                }
             }
         }
     }

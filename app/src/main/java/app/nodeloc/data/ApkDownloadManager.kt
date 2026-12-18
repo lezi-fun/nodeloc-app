@@ -6,11 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.util.Log
-import androidx.core.content.FileProvider
-import java.io.File
+import androidx.core.content.ContextCompat
 
 /**
  * APK 下载和安装管理器
@@ -30,7 +28,7 @@ object ApkDownloadManager {
             setTitle("NodeLoc 更新")
             setDescription("正在下载 v$version")
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
             setMimeType("application/vnd.android.package-archive")
         }
 
@@ -42,16 +40,17 @@ object ApkDownloadManager {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
                 if (id == downloadId) {
-                    installApk(ctx, downloadManager, downloadId, fileName)
+                    installApk(ctx, downloadManager, downloadId)
                     ctx.unregisterReceiver(this)
                 }
             }
         }
 
-        context.registerReceiver(
+        ContextCompat.registerReceiver(
+            context.applicationContext,
             receiver,
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-            Context.RECEIVER_NOT_EXPORTED
+            ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
         Log.i(TAG, "Started downloading APK: $downloadUrl")
@@ -63,8 +62,7 @@ object ApkDownloadManager {
     private fun installApk(
         context: Context,
         downloadManager: DownloadManager,
-        downloadId: Long,
-        fileName: String
+        downloadId: Long
     ) {
         val uri = downloadManager.getUriForDownloadedFile(downloadId)
         if (uri == null) {
@@ -73,23 +71,8 @@ object ApkDownloadManager {
         }
 
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                // Android 7.0+ 使用 FileProvider
-                val file = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    fileName
-                )
-                val apkUri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    file
-                )
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            } else {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
 
         try {

@@ -20,6 +20,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.nodeloc.data.SessionStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,7 +62,8 @@ import app.nodeloc.ui.components.MarkdownEditingActions
 import app.nodeloc.ui.components.MarkdownPreview
 import app.nodeloc.ui.components.MarkdownToolbar
 import app.nodeloc.ui.components.PostActionsSheet
-import app.nodeloc.ui.components.RewardDialog
+import app.nodeloc.data.SessionRepo
+import app.nodeloc.ui.components.PollCard
 import app.nodeloc.ui.components.TagChip
 import app.nodeloc.ui.theme.LocalNodelocColors
 import app.nodeloc.util.hexColor
@@ -71,7 +74,8 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.min
 
@@ -104,47 +108,28 @@ fun TopicDetailScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var state by remember(args.id) { mutableStateOf<DetailState>(DetailState.Loading) }
-    var loggedIn by remember(args.id) { mutableStateOf<Boolean?>(null) }
-    var posts by remember(args.id) { mutableStateOf<List<PostDto>>(emptyList()) }
-    var streamIds by remember(args.id) { mutableStateOf<List<Long>>(emptyList()) }
+    val viewer by SessionRepo.currentUser.collectAsState()
+    val loggedIn = viewer != null
+    var overrides by remember(args.id) { mutableStateOf<Map<Long, PostDto>>(emptyMap()) }
     var opPost by remember(args.id) { mutableStateOf<PostDto?>(null) }
     var roots by remember(args.id) { mutableStateOf<List<PostDto>>(emptyList()) }
     var nestedPage by remember(args.id) { mutableStateOf(0) }
-    var nestedSort by remember(args.id) { mutableStateOf("top") }
+    var nestedSort by remember(args.id) { mutableStateOf("best") }
     var hasMoreRoots by remember(args.id) { mutableStateOf(false) }
     var expandedPosts by remember(args.id) { mutableStateOf<Set<Long>>(emptySet()) }
     var childrenByPost by remember(args.id) { mutableStateOf<Map<Long, List<PostDto>>>(emptyMap()) }
     var childPages by remember(args.id) { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     var childHasMore by remember(args.id) { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
     var childLoading by remember(args.id) { mutableStateOf<Set<Long>>(emptySet()) }
+    var reloading by remember(args.id) { mutableStateOf(false) }
     var loadingMore by remember(args.id) { mutableStateOf(false) }
     var loadError by remember(args.id) { mutableStateOf<String?>(null) }
     var reloadToken by remember(args.id) { mutableIntStateOf(0) }
 
-    // MessageBus: 订阅该话题的实时更新
-    val messageBus = app.nodeloc.data.LocalMessageBus.current
-    DisposableEffect(args.id) {
-        val channel = "/topic/${args.id}"
-        messageBus?.subscribe(channel) { msg ->
-            // 收到话题更新消息时触发重新加载
-            reloadToken++
-        }
-
-        onDispose {
-            messageBus?.unsubscribe(channel)
-        }
-    }
-
-    // 称号动效样式表:全站共用,进程内已缓存,这里只是拿一份引用给各楼层匹配称号颜色
-    var badgeStyles by remember { mutableStateOf<List<app.nodeloc.data.model.BadgeStyleDto>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        badgeStyles = runCatching { DiscourseApi.badgeStyles() }.getOrDefault(emptyList())
-    }
-
     // 底部回复栏:Markdown 编辑器(工具栏+文本框)、发送中与发送失败文案
     val replyFocusRequester = remember(args.id) { FocusRequester() }
-    var replyField by remember(args.id) { mutableStateOf(TextFieldValue("")) }
-    var replyToPostNumber by remember(args.id) { mutableIntStateOf(0) }
+    var replyField by rememberSaveable(args.id, viewer?.id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    var replyToPostNumber by rememberSaveable(args.id, viewer?.id) { mutableIntStateOf(0) }
     var sending by remember(args.id) { mutableStateOf(false) }
     var replyError by remember(args.id) { mutableStateOf<String?>(null) }
     var gifSheetOpen by remember(args.id) { mutableStateOf(false) }
@@ -177,20 +162,15 @@ fun TopicDetailScreen(
         replyError = null
         scope.launch {
             runCatching { DiscourseApi.createPost(args.id, text, replyToPostNumber.takeIf { it > 0 }) }
-                .onSuccess { newPost ->
+                .onSuccess { result ->
                     replyField = TextFieldValue("")
                     replyToPostNumber = 0
-                    // 本地添加新回复，避免整页刷新
-                    posts = posts + newPost
-                    streamIds = streamIds + newPost.id
-                    // 在嵌套模式下，如果回复了某个楼层，需要更新其子回复列表
-                    if ((state as? DetailState.Ready)?.nested == true && replyToPostNumber > 0) {
-                        val parentPost = posts.find { it.postNumber == replyToPostNumber }
-                        parentPost?.let { parent ->
-                            if (parent.id in expandedPosts) {
-                                childrenByPost = childrenByPost + (parent.id to (childrenByPost[parent.id].orEmpty() + newPost))
-                            }
-                        }
+                    previewMode = false
+                    if (result.held) {
+                        replyError = "已提交，等待审核"
+                    } else {
+                        reloadToken++
+                        android.widget.Toast.makeText(context, "回复已发送", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
                 .onFailure { replyError = it.message ?: "发送失败，请稍后再试" }
@@ -198,16 +178,14 @@ fun TopicDetailScreen(
         }
     }
 
-    val loadedIds = remember(posts) { posts.mapTo(HashSet()) { it.id } }
-    val canLoadMoreClassic = streamIds.any { it !in loadedIds }
-    val displayPosts = remember(state, posts, opPost, roots, expandedPosts, childrenByPost) {
-        if ((state as? DetailState.Ready)?.nested != true) {
-            posts.map { DisplayPost(it, 0, it.postNumber == 1) }
-        } else buildList {
-            opPost?.let { add(DisplayPost(it, 0, true)) }
+    val displayPosts = remember(opPost, roots, expandedPosts, childrenByPost, overrides) {
+        buildList {
+            val shown = mutableSetOf<Long>()
+            opPost?.let { add(DisplayPost(overrides[it.id] ?: it, 0, true)) }
             fun appendTree(nodes: List<PostDto>, depth: Int) {
                 nodes.forEach { post ->
-                    add(DisplayPost(post, depth))
+                    if (!shown.add(post.id)) return@forEach
+                    add(DisplayPost(overrides[post.id] ?: post, depth))
                     if (post.id in expandedPosts) {
                         appendTree(childrenByPost[post.id] ?: post.children.orEmpty(), depth + 1)
                     }
@@ -217,27 +195,12 @@ fun TopicDetailScreen(
         }
     }
 
-    suspend fun loadMoreClassic() {
-        if (loadingMore || !canLoadMoreClassic) return
-        val ids = streamIds.filterNot { it in loadedIds }.take(20)
-        if (ids.isEmpty()) return
-        loadingMore = true
-        loadError = null
-        runCatching { DiscourseApi.posts(args.id, ids) }.onSuccess { chunk ->
-            val known = posts.associateBy { it.id }.toMutableMap()
-            chunk.postStream.posts.forEach { known[it.id] = it }
-            posts = streamIds.mapNotNull { known[it] }
-            if (chunk.postStream.posts.isEmpty()) loadError = "没有拿到新的楼层"
-        }.onFailure { loadError = it.message ?: "加载更多回复失败" }
-        loadingMore = false
-    }
-
     suspend fun loadMoreRoots() {
-        val detail = (state as? DetailState.Ready)?.detail ?: return
-        if (loadingMore || !hasMoreRoots) return
+        if (state !is DetailState.Ready) return
+        if (loadingMore || reloading || !hasMoreRoots) return
         loadingMore = true
         loadError = null
-        runCatching { DiscourseApi.nestedTopicPage(detail.slug, args.id, nestedPage + 1, nestedSort) }.onSuccess { response ->
+        runCatching { DiscourseApi.nestedTopicPage(args.id, nestedPage, nestedSort) }.onSuccess { response ->
             val known = roots.associateBy { it.id }.toMutableMap()
             response.roots.forEach { known[it.id] = it }
             roots = known.values.toList()
@@ -249,17 +212,12 @@ fun TopicDetailScreen(
         loadingMore = false
     }
 
-    // 反应切换后用服务端返回的最新 PostDto 替换本地缓存;帖子可能分布在四处不同结构里(经典流/嵌套树的根与子层)
     fun updatePost(updated: PostDto) {
-        posts = posts.map { if (it.id == updated.id) updated else it }
-        if (opPost?.id == updated.id) opPost = updated
-        roots = roots.map { if (it.id == updated.id) updated else it }
-        childrenByPost = childrenByPost.mapValues { (_, children) ->
-            children.map { if (it.id == updated.id) updated else it }
-        }
+        overrides = overrides + (updated.id to updated)
     }
 
     fun toggleChildren(item: DisplayPost) {
+        if (reloading) return
         val post = item.post
         if (post.id in expandedPosts) {
             expandedPosts = expandedPosts - post.id
@@ -270,11 +228,11 @@ fun TopicDetailScreen(
             return
         }
         if (post.totalDescendantCount <= 0 || post.id in childLoading) return
-        val detail = (state as? DetailState.Ready)?.detail ?: return
+        if (state !is DetailState.Ready) return
         childLoading = childLoading + post.id
         scope.launch {
             runCatching {
-                DiscourseApi.nestedChildren(detail.slug, args.id, post.postNumber, item.depth + 1, sort = nestedSort)
+                DiscourseApi.nestedChildren(args.id, post.postNumber)
             }.onSuccess { response ->
                 childrenByPost = childrenByPost + (post.id to response.children)
                 childPages = childPages + (post.id to response.page)
@@ -286,18 +244,18 @@ fun TopicDetailScreen(
     }
 
     fun loadMoreChildren(item: DisplayPost) {
+        if (reloading) return
         val post = item.post
-        if (post.id in childLoading || childHasMore[post.id] != true) return
-        val detail = (state as? DetailState.Ready)?.detail ?: return
+        if (post.id in childLoading) return
+        if (state !is DetailState.Ready) return
         childLoading = childLoading + post.id
         scope.launch {
             runCatching {
                 DiscourseApi.nestedChildren(
-                    detail.slug, args.id, post.postNumber, item.depth + 1,
-                    page = (childPages[post.id] ?: 0) + 1, sort = nestedSort,
+                    args.id, post.postNumber, after = childPages[post.id] ?: 0,
                 )
             }.onSuccess { response ->
-                val known = childrenByPost[post.id].orEmpty().associateBy { it.id }.toMutableMap()
+                val known = (childrenByPost[post.id] ?: post.children.orEmpty()).associateBy { it.id }.toMutableMap()
                 response.children.forEach { known[it.id] = it }
                 childrenByPost = childrenByPost + (post.id to known.values.toList())
                 childPages = childPages + (post.id to response.page)
@@ -308,55 +266,46 @@ fun TopicDetailScreen(
         }
     }
 
-    LaunchedEffect(args.id, reloadToken) {
-        state = DetailState.Loading
-        posts = emptyList()
-        streamIds = emptyList()
-        opPost = null
-        roots = emptyList()
-        expandedPosts = emptySet()
-        childrenByPost = emptyMap()
-        childPages = emptyMap()
-        childHasMore = emptyMap()
-        childLoading = emptySet()
+    LaunchedEffect(args.id, viewer?.id, reloadToken, nestedSort) {
+        reloading = true
+        if (state !is DetailState.Ready) state = DetailState.Loading
         loadingMore = false
         loadError = null
-        launch { loggedIn = runCatching { DiscourseApi.hasActiveSession() }.getOrDefault(false) }
         try {
-            val detail = DiscourseApi.topic(args.id)
-            if (detail.isNestedView) {
-                val nested = DiscourseApi.nestedTopic(detail.slug, args.id)
-                state = DetailState.Ready(nested.topic, true)
-                opPost = nested.opPost
-                roots = nested.roots
-                nestedPage = nested.page
-                nestedSort = nested.effectiveSort
-                hasMoreRoots = nested.hasMoreRoots
-                expandedPosts = initiallyExpanded(nested.roots)
-            } else {
-                state = DetailState.Ready(detail, false)
-                posts = detail.postStream.posts
-                streamIds = detail.postStream.stream.ifEmpty { detail.postStream.posts.map { it.id } }
-            }
-        } catch (error: Throwable) {
+            val nested = DiscourseApi.topic(args.id, nestedSort)
+            state = DetailState.Ready(nested.topic, true)
+            opPost = nested.opPost
+            roots = nested.roots
+            nestedPage = nested.page
+            hasMoreRoots = nested.hasMoreRoots
+            expandedPosts = initiallyExpanded(nested.roots)
+            overrides = emptyMap()
+            childrenByPost = emptyMap()
+            childPages = emptyMap()
+            childHasMore = emptyMap()
+            childLoading = emptySet()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (error: Exception) {
             state = DetailState.Error((error as? ApiException)?.code ?: 0, error.message ?: "网络错误")
-        }
+        } finally { reloading = false }
     }
 
-    LaunchedEffect(listState, displayPosts.size, hasMoreRoots, canLoadMoreClassic) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collectLatest { index ->
-            if (index >= displayPosts.size - 4) {
-                if ((state as? DetailState.Ready)?.nested == true) loadMoreRoots() else loadMoreClassic()
-            }
+    LaunchedEffect(listState, displayPosts.size, hasMoreRoots, nestedSort, reloadToken, reloading) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collect { index ->
+            if (index >= displayPosts.size - 4 && loadError == null) loadMoreRoots()
         }
     }
 
     // 阅读进度上报(screen-track):按 post_id 前缀从可见 LazyColumn item key 里解析出楼层号,
-    // 每秒累加,满足条件时上报 POST /topics/timings。仅登录用户需要,官网匿名用户走本地缓存不上报。
-    val postNumberById = remember(displayPosts) { displayPosts.associate { it.post.id to it.post.postNumber } }
+    // 每秒累加,满足条件时上报 PUT /topics/{id}/read。仅登录用户需要,官网匿名用户走本地缓存不上报。
+    val postNumberById by rememberUpdatedState(
+        remember(displayPosts) { displayPosts.associate { it.post.id to it.post.postNumber } }
+    )
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(args.id, loggedIn) {
-        if (loggedIn != true) return@DisposableEffect onDispose {}
+    DisposableEffect(args.id, viewer?.id, lifecycleOwner) {
+        val session = SessionStore.token ?: return@DisposableEffect onDispose {}
+        if (!loggedIn) return@DisposableEffect onDispose {}
         val tracker = TopicScreenTracker(args.id)
         var tickJob: Job? = null
 
@@ -368,8 +317,9 @@ fun TopicDetailScreen(
             }
 
         suspend fun flushNow() {
+            if (SessionStore.token != session) return
             val pending = tracker.drainPending() ?: return
-            runCatching { DiscourseApi.postTopicTimings(args.id, pending.timingsMs, pending.topicTimeMs) }
+            runCatching { DiscourseApi.postTopicTimings(args.id, pending.timingsMs, pending.topicTimeMs, session) }
                 .onFailure { tracker.restore(pending) }
         }
 
@@ -392,8 +342,9 @@ fun TopicDetailScreen(
     }
 
     var category by remember(args.id) { mutableStateOf<app.nodeloc.data.model.CategoryDto?>(null) }
-    LaunchedEffect(args.categoryId) {
-        category = SiteRepo.category(args.categoryId)
+    val categoryId = (state as? DetailState.Ready)?.detail?.categoryId ?: args.categoryId
+    LaunchedEffect(categoryId) {
+        category = SiteRepo.category(categoryId)
     }
 
     Column(Modifier.fillMaxSize().background(nc.background)) {
@@ -413,6 +364,32 @@ fun TopicDetailScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val detail = (state as? DetailState.Ready)?.detail
+            if (loggedIn && detail != null) {
+                var pending by remember(args.id, viewer?.id) { mutableStateOf(false) }
+                val watching = detail.following
+                IconButton(enabled = !pending && !reloading, onClick = {
+                    pending = true
+                    scope.launch {
+                        try {
+                            DiscourseApi.setTopicFollowing(args.id, !watching)
+                            val current = state as? DetailState.Ready
+                            if (current != null) state = current.copy(detail = current.detail.copy(following = !watching))
+                            android.widget.Toast.makeText(context,
+                                if (watching) "已取消关注" else "已关注，有新回复时将收到通知",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.widget.Toast.makeText(context, e.message ?: "操作失败", android.widget.Toast.LENGTH_SHORT).show()
+                        } finally { pending = false }
+                    }
+                }) {
+                    if (pending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Icon(if (watching) Icons.Filled.NotificationsActive else Icons.Filled.NotificationsNone,
+                        if (watching) "取消关注话题" else "关注话题", tint = if (watching) nc.onSecondaryContainer else nc.onSurfaceVariant)
+                }
+            }
         }
         HorizontalDivider(color = nc.outlineVariant)
 
@@ -441,6 +418,7 @@ fun TopicDetailScreen(
         }
         HorizontalDivider(color = nc.outlineVariant)
 
+        if (reloading && state is DetailState.Ready) LinearProgressIndicator(Modifier.fillMaxWidth())
         when (val current = state) {
             DetailState.Loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { LoadingMark() }
             is DetailState.Error -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -455,7 +433,7 @@ fun TopicDetailScreen(
                                 Modifier.size(76.dp).background(nc.secondaryContainer, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.Lock, contentDescription = null, tint = nc.primary, modifier = Modifier.size(32.dp))
+                                Icon(androidx.compose.ui.res.painterResource(app.nodeloc.R.drawable.ic_lock_lc), contentDescription = null, tint = nc.primary, modifier = Modifier.size(32.dp))
                             }
                             Spacer(Modifier.height(16.dp))
                             Text(
@@ -472,6 +450,7 @@ fun TopicDetailScreen(
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(20.dp))
+                            if (!loggedIn) Button(onClick = onOpenLogin) { Text("登录后查看") }
                             TextButton(onClick = onBack) { Text("返回列表", color = nc.primary) }
                         }
                         // 不存在或已删除:对齐官网 not_found 页文案
@@ -527,12 +506,12 @@ fun TopicDetailScreen(
                         childrenByPost[post.id].orEmpty().isNotEmpty()
                     PostItem(
                         item, current.nested, current.detail.isPostVoting, post.id in expandedPosts, hasDescendants,
-                        post.id in childLoading, childHasMore[post.id] == true, loggedIn == true,
+                        post.id in childLoading, (childHasMore[post.id] ?: (post.directReplyCount > post.children.orEmpty().size)), loggedIn && current.detail.canReply,
                         { toggleChildren(item) }, { loadMoreChildren(item) },
                         onReactionUpdated = ::updatePost,
                         onOpenProfile = onOpenProfile,
-                        badgeStyles = badgeStyles,
-                        topicSlug = current.detail.slug,
+                        sort = nestedSort,
+                        onSort = { if (!reloading && !loadingMore && childLoading.isEmpty()) nestedSort = it },
                         onPostDeleted = { reloadToken++ },
                         onReply = ::replyToUser,
                     )
@@ -542,8 +521,8 @@ fun TopicDetailScreen(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         if (loadingMore) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = nc.primary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-                        } else if ((current.nested && hasMoreRoots) || (!current.nested && canLoadMoreClassic)) {
-                            TextButton(onClick = { scope.launch { if (current.nested) loadMoreRoots() else loadMoreClassic() } }) {
+                        } else if (hasMoreRoots) {
+                            TextButton(onClick = { scope.launch { loadMoreRoots() } }) {
                                 Text("继续加载回复", color = nc.primary)
                             }
                         } else Text("共 ${(current.detail.postsCount - 1).coerceAtLeast(0)} 条回复",
@@ -559,7 +538,9 @@ fun TopicDetailScreen(
             shadowElevation = 0.dp,
             modifier = Modifier.navigationBarsPadding().imePadding(),
         ) {
-            when (loggedIn) {
+            if (loggedIn && (state as? DetailState.Ready)?.detail?.canReply == false) {
+                Text("此话题暂时无法回复", color = nc.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(16.dp))
+            } else when (loggedIn) {
                 true -> {
                 Column(Modifier.fillMaxWidth()) {
                     replyError?.let { msg ->
@@ -573,7 +554,7 @@ fun TopicDetailScreen(
                     MarkdownToolbar(
                         onAction = { action ->
                             when (action) {
-                                MarkdownAction.Gif -> gifSheetOpen = true
+                                MarkdownAction.Gif -> if (app.nodeloc.data.GifSearch.configured) gifSheetOpen = true else filePicker.launch("image/gif")
                                 MarkdownAction.Emoji -> emojiSheetOpen = true
                                 MarkdownAction.TogglePreview -> {
                                     // 预览在本地渲染:官网 composer 也是客户端渲染,服务端没有预览端点
@@ -596,7 +577,7 @@ fun TopicDetailScreen(
                     } else Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
                         // 显示正在回复的提示
                         if (replyToPostNumber > 0) {
-                            val replyingToPost = posts.find { it.postNumber == replyToPostNumber }
+                            val replyingToPost = displayPosts.map { it.post }.find { it.postNumber == replyToPostNumber }
                             replyingToPost?.let { replyPost ->
                                 Row(
                                     modifier = Modifier
@@ -702,9 +683,6 @@ fun TopicDetailScreen(
                         }
                     }
                 }
-                null -> {
-                    // 登录状态检查中，不显示任何内容避免闪烁
-                }
             }
         }
     }
@@ -724,8 +702,8 @@ private fun PostItem(
     onLoadMoreChildren: () -> Unit,
     onReactionUpdated: (PostDto) -> Unit,
     onOpenProfile: (String) -> Unit,
-    badgeStyles: List<app.nodeloc.data.model.BadgeStyleDto>,
-    topicSlug: String,
+    sort: String,
+    onSort: (String) -> Unit,
     onPostDeleted: () -> Unit,
     onReply: (String, Int) -> Unit,
 ) {
@@ -767,11 +745,12 @@ private fun PostItem(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        post.username,
+                        post.nickname ?: post.username,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = nc.onBackground,
-                        modifier = Modifier.clickable { onOpenProfile(post.username) },
+                        modifier = Modifier.weight(1f, fill = false).clickable { onOpenProfile(post.username) },
                     )
                     post.staffBadge?.let { badge ->
                         Spacer(Modifier.width(7.dp))
@@ -784,11 +763,11 @@ private fun PostItem(
                     Text(SiteRepo.relativeTime(post.createdAt), style = MaterialTheme.typography.labelSmall, color = nc.onSurfaceVariant)
                 }
                 post.userTitle?.takeIf { it.isNotBlank() }?.let { title ->
-                    val badgeStyle = badgeStyles.firstOrNull { it.name == title }
+                    val badgeStyle = post.titleStyle
                     BadgeTitleText(title, badgeStyle, nc.onSurfaceVariant, modifier = Modifier.padding(top = 1.dp))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                    Text(post.username + " · " + post.postNumber + " 楼", style = MaterialTheme.typography.labelSmall,
+                    Text((if (post.nickname != null) "u/${post.username} · " else "") + post.postNumber + " 楼", style = MaterialTheme.typography.labelSmall,
                         color = nc.onSurfaceVariant)
                     post.mobileSource?.takeIf { it.isNotBlank() }?.let { device ->
                         Spacer(Modifier.width(6.dp))
@@ -801,60 +780,30 @@ private fun PostItem(
                         }
                     }
                 }
-                // 内容本地化:cooked 默认已是站点语言译文;is_localized 时提供"查看原文"入口,
-                // 点击一次性切到原文并隐藏提示条(与官网行为一致,不提供切回译文)。
-                var showingOriginal by remember(post.id) { mutableStateOf(false) }
-                var originalCooked by remember(post.id) { mutableStateOf<String?>(null) }
-                val scope = rememberCoroutineScope()
-                if (post.isLocalized && post.locale != null && !showingOriginal) {
-                    Surface(
-                        onClick = {
-                            scope.launch {
-                                runCatching { DiscourseApi.postOriginalCooked(post.id) }
-                                    .onSuccess { cooked -> originalCooked = cooked; showingOriginal = true }
-                            }
-                        },
-                        color = nc.secondaryContainer.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    ) {
-                        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                            Text(
-                                "此帖子最初使用 " + app.nodeloc.util.LanguageNames.displayName(post.locale) + " 编写，点击查看原文",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = nc.onSurfaceVariant,
-                            )
-                            Text(
-                                "AI 生成的译文可能不准确。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = nc.onSurfaceVariant.copy(alpha = 0.7f),
-                            )
-                        }
+                var original by remember(post.id) { mutableStateOf(false) }
+                if (post.isLocalized) {
+                    TextButton(onClick = { original = !original }) {
+                        Text(if (original) "查看译文" else "已翻译 · 查看原文")
                     }
                 }
                 CookedText(
-                    originalCooked ?: post.cooked,
+                    if (original) post.originalHtml ?: post.cooked else post.cooked,
                     Modifier.padding(top = 7.dp),
                     topicReferer = DiscourseApi.BASE + "/t/" + post.topicId,
                 )
+                post.polls.forEach { poll ->
+                    key(poll.id) { PollCard(poll) { updated ->
+                        onReactionUpdated(post.copy(polls = post.polls.map { if (it.id == updated.id) updated else it }))
+                    } }
+                }
                 post.lottery?.let { lottery ->
                     LotteryCard(lottery, Modifier.padding(top = 10.dp))
                 }
-                if (post.rewards.isNotEmpty()) {
-                    RewardBubbleRow(post.rewards, Modifier.padding(top = 8.dp))
-                }
-                var rewardOpen by remember(post.id) { mutableStateOf(false) }
                 var editOpen by remember(post.id) { mutableStateOf(false) }
                 var actionsOpen by remember(post.id) { mutableStateOf(false) }
                 key(post.id, canReply, postVoting) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 9.dp)) {
-                        if (canReply) {
-                            IconButton(onClick = { rewardOpen = true }, modifier = Modifier.size(20.dp)) {
-                                Icon(Icons.Filled.Bolt, "打赏", tint = nc.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                            }
-                        }
                         if (postVoting) {
-                            if (canReply) Spacer(Modifier.width(14.dp))
                             VoteButton(post, onUpdated = onReactionUpdated)
                         }
                         if (canReply) {
@@ -872,22 +821,10 @@ private fun PostItem(
                 if (actionsOpen) {
                     PostActionsSheet(
                         post = post,
-                        topicSlug = topicSlug,
                         onDismiss = { actionsOpen = false },
                         onEdit = { editOpen = true },
                         onUpdated = onReactionUpdated,
                         onNeedsReload = { actionsOpen = false; onPostDeleted() },
-                    )
-                }
-                if (rewardOpen) {
-                    RewardDialog(
-                        targetUsername = post.username,
-                        postId = post.id,
-                        onDismiss = { rewardOpen = false },
-                        onRewarded = { reward ->
-                            rewardOpen = false
-                            onReactionUpdated(post.copy(rewards = listOf(reward) + post.rewards))
-                        },
                     )
                 }
                 if (editOpen) {
@@ -899,6 +836,13 @@ private fun PostItem(
                             onReactionUpdated(updated)
                         },
                     )
+                }
+            }
+        }
+        if (item.isOp) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("best" to "最佳", "new" to "最新", "old" to "最早").forEach { (value, label) ->
+                    FilterChip(selected = value == sort, onClick = { onSort(value) }, label = { Text(label) })
                 }
             }
         }
@@ -922,74 +866,27 @@ private fun PostItem(
     }
 }
 
-/**
- * 官网 discourse-rewards 的打赏气泡列表(discourse-rewards__list):每个打赏者一个独立气泡,
- * 头像 + 留言(若有) + 金额,横向自动换行排列,不是汇总成一句"已获得 x 能量"的文案。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun RewardBubbleRow(rewards: List<app.nodeloc.data.model.RewardDto>, modifier: Modifier = Modifier) {
-    val nc = LocalNodelocColors.current
-    FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        rewards.forEach { reward ->
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(nc.surfaceVariant)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Avatar(reward.username, SiteRepo.avatarUrl(reward.avatarTemplate, 48), size = 20.dp)
-                reward.note?.takeIf { it.isNotBlank() }?.let { note ->
-                    Spacer(Modifier.width(5.dp))
-                    Text(note, style = MaterialTheme.typography.labelSmall, color = nc.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    (if (reward.isDeduct) "-" else "+") + reward.amount,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (reward.isDeduct) MaterialTheme.colorScheme.error else nc.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(2.dp))
-                Icon(Icons.Filled.Bolt, null, tint = nc.onSurfaceVariant, modifier = Modifier.size(13.dp))
-            }
-        }
-    }
-}
-
-/** 投票按钮：使用 discourse-post-voting 的独立票数和当前用户投票方向。 */
 @Composable
 private fun VoteButton(post: PostDto, onUpdated: (PostDto) -> Unit) {
     val nc = LocalNodelocColors.current
     val scope = rememberCoroutineScope()
     var voting by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val currentDirection = post.postVotingUserVotedDirection
 
     fun vote(direction: String) {
         if (voting) return
         val remove = currentDirection == direction
-        val countChange = when {
-            remove && direction == "up" -> -1
-            remove -> 1
-            currentDirection != null && direction == "up" -> 2
-            currentDirection != null -> -2
-            direction == "up" -> 1
-            else -> -1
-        }
-        val updatedDirection = if (remove) null else direction
-
         voting = true
         scope.launch {
             runCatching { DiscourseApi.votePost(post.id, direction, remove) }
-                .onSuccess {
-                    val updatedCount = post.postVotingVoteCount + countChange
-                    onUpdated(
-                        post.copy(
-                            postVotingVoteCount = updatedCount,
-                            postVotingUserVotedDirection = updatedDirection,
-                        ),
-                    )
+                .onSuccess { result ->
+                    onUpdated(post.copy(
+                        postVotingVoteCount = result.upvotes - result.downvotes,
+                        postVotingUserVotedDirection = app.nodeloc.data.v1.direction(result.viewerVote),
+                    ))
+                }.onFailure {
+                    android.widget.Toast.makeText(context, it.message ?: "投票失败", android.widget.Toast.LENGTH_SHORT).show()
                 }
             voting = false
         }

@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -411,19 +410,17 @@ private fun ContentImage(node: Element, onPreview: (String) -> Unit, fullUrl: St
     val declaredHeight = node.attr("height").toFloatOrNull()?.takeIf { it > 0f }
     val ratio = if (declaredWidth != null && declaredHeight != null) declaredWidth / declaredHeight else null
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        AsyncImage(
-            model = url,
-            contentDescription = null,
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.wrapContentHeight())
-                .clip(RoundedCornerShape(8.dp))
-                // 与官网 lightbox 一致:点击在应用内放大查看,而非打开外部浏览器
-                .clickable { onPreview(fullUrl ?: url) },
-            contentScale = ContentScale.Fit,
-        )
-    }
+    AsyncImage(
+        model = url,
+        contentDescription = node.attr("alt").ifBlank { "查看图片" },
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.wrapContentHeight())
+            .clip(RoundedCornerShape(8.dp))
+            // 与官网 lightbox 一致:点击在应用内放大查看,而非打开外部浏览器
+            .clickable { onPreview(fullUrl ?: url) },
+        contentScale = ContentScale.Fit,
+    )
 }
 
 /**

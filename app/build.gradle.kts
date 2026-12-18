@@ -37,9 +37,9 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file(ksFile)
-            storePassword = System.getenv("NL_KS_PASS") ?: "android"
-            keyAlias = System.getenv("NL_KEY_ALIAS") ?: "androiddebugkey"
-            keyPassword = System.getenv("NL_KEY_PASS") ?: "android"
+            storePassword = System.getenv("NL_KS_PASS") ?: ""
+            keyAlias = System.getenv("NL_KEY_ALIAS") ?: ""
+            keyPassword = System.getenv("NL_KEY_PASS") ?: ""
             enableV1Signing = true
         }
     }

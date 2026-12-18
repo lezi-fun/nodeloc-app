@@ -59,7 +59,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         if: steps.guard.outputs.present == 'true'
 
-      # 签名密钥库已固定于仓库 keystore/release.keystore(见 app/build.gradle.kts)
+      # 签名密钥不入仓:由仓库 Secrets 注入
+      # (NL_KEYSTORE_BASE64 / NL_KS_PASS / NL_KEY_ALIAS / NL_KEY_PASS)
+      - name: Restore signing keystore from secrets
+        if: steps.guard.outputs.present == 'true'
+        env:
+          NL_KEYSTORE_BASE64: ${{ secrets.NL_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$NL_KEYSTORE_BASE64" ]; then
+            echo "::error::缺少仓库 Secret NL_KEYSTORE_BASE64(及 NL_KS_PASS/NL_KEY_ALIAS/NL_KEY_PASS),无法签名 release。请在 Settings -> Secrets and variables -> Actions 中配置。"
+            exit 1
+          fi
+          printf '%s' "$NL_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/nodeloc-release.keystore"
+          chmod 600 "$RUNNER_TEMP/nodeloc-release.keystore"
 
       - name: Run unit tests
         if: steps.guard.outputs.present == 'true'
@@ -72,6 +84,10 @@ jobs:
         env:
           APP_VERSION: ${{ steps.rel.outputs.name }}
           APP_VERSION_CODE: ${{ github.run_number }}
+          NL_KEYSTORE: ${{ runner.temp }}/nodeloc-release.keystore
+          NL_KS_PASS: ${{ secrets.NL_KS_PASS }}
+          NL_KEY_ALIAS: ${{ secrets.NL_KEY_ALIAS }}
+          NL_KEY_PASS: ${{ secrets.NL_KEY_PASS }}
         run: |
           echo "构建版本: ${APP_VERSION} (${APP_VERSION_CODE})"
           chmod +x ./gradlew

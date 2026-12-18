@@ -1,65 +1,88 @@
 package app.nodeloc.data
 
 import android.content.Context
+import android.net.Uri
 import app.nodeloc.data.model.CurrentUserDto
+import app.nodeloc.data.v1.ApiUserEnvelope
+import app.nodeloc.data.v1.current
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 
-/** 登录态单例:冷启动先用缓存用户恢复,再异步经 /session/current.json 校验 */
 object SessionRepo {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
-
     private val _currentUser = MutableStateFlow<CurrentUserDto?>(null)
-    val currentUser: StateFlow<CurrentUserDto?> = _currentUser.asStateFlow()
+    val currentUser = _currentUser.asStateFlow()
 
     fun init(context: Context) {
         SessionStore.init(context)
-        SessionStore.cachedUserJson()?.let { cached ->
-            runCatching { json.decodeFromString<CurrentUserDto>(cached) }
-                .getOrNull()
-                ?.takeIf { SessionStore.tCookie != null }
-                ?.let { _currentUser.value = it }
+        if (SessionStore.token != null) SessionStore.cachedUserJson()?.let {
+            _currentUser.value = runCatching { json.decodeFromString<CurrentUserDto>(it) }.getOrNull()
         }
     }
 
-    /** 网络校验当前会话;失败时保留本地状态,避免弱网误登出 */
+    @Synchronized fun reject(bearer: String) {
+        if (bearer != SessionStore.token) return
+        SessionStore.clear()
+        SiteRepo.invalidate()
+        _currentUser.value = null
+    }
+
     suspend fun refresh() {
+        val token = SessionStore.token ?: return
         val user = runCatching { DiscourseApi.currentUser() }.getOrNull() ?: return
-        _currentUser.value = user
-        SessionStore.cacheUser(json.encodeToString(CurrentUserDto.serializer(), user))
+        synchronized(this) {
+            if (token == SessionStore.token) {
+                SessionStore.cacheUser(json.encodeToString(user))
+                _currentUser.value = user
+            }
+        }
     }
 
-    suspend fun login(
-        login: String,
-        password: String,
-        secondFactorToken: String? = null,
-        totp: String? = null,
-    ): CurrentUserDto {
-        val user = DiscourseApi.login(login, password, secondFactorToken, totp)
-        _currentUser.value = user
-        SessionStore.cacheUser(json.encodeToString(CurrentUserDto.serializer(), user))
-        return user
+    private suspend fun adopt(result: ApiUserEnvelope) = withContext(Dispatchers.IO) {
+        val bearer = result.token?.takeIf { it.isNotBlank() && result.user.id > 0 && result.user.username.isNotBlank() }
+            ?: throw ApiException(0, message = "未能建立登录会话，请重试")
+        val user = result.user.current(0)
+        synchronized(this@SessionRepo) {
+            SessionStore.save(bearer, json.encodeToString(user))
+            SiteRepo.invalidate()
+            _currentUser.value = user
+        }
     }
 
-    /**
-     * 第三方登录收尾:WebView 走完 /auth/{provider}/callback 后,会话已在服务端建立,
-     * 把 WebView 拿到的 cookie 同步给 OkHttp,再拉一次当前用户确认登录状态。
-     *
-     * @param cookieHeader CookieManager.getCookie() 返回的 "k=v; k=v" 串
-     */
-    suspend fun adoptWebViewSession(cookieHeader: String): CurrentUserDto {
-        SessionStore.adoptCookieHeader(cookieHeader)
-        val user = DiscourseApi.currentUser() ?: throw ApiException(0, message = "第三方登录未能建立会话，请重试")
-        _currentUser.value = user
-        SessionStore.cacheUser(json.encodeToString(CurrentUserDto.serializer(), user))
-        return user
+    suspend fun login(login: String, password: String, totp: String?, captcha: String?) {
+        adopt(DiscourseApi.login(login, password, totp, captcha))
+    }
+
+    fun authorizationUrl(url: String): Uri {
+        val start = Uri.parse(url)
+        require(start.scheme == "https" && start.host == "www.nodeloc.com" && start.port == -1 && start.userInfo == null)
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val secret = encoder.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+        SessionStore.startLogin(secret)
+        val challenge = encoder.encodeToString(MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()))
+        return start.buildUpon().appendQueryParameter("app", "android")
+            .appendQueryParameter("redirect_uri", "nodeloc://auth")
+            .appendQueryParameter("code_challenge", challenge).build()
+    }
+
+    suspend fun completeLogin(uri: Uri) {
+        if (uri.scheme != "nodeloc" || uri.authority != "auth" || SessionStore.token != null) return
+        val verifier = SessionStore.takeVerifier() ?: return
+        val code = uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }
+            ?: throw ApiException(0, message = "已取消登录")
+        adopt(DiscourseApi.exchange(code, verifier))
     }
 
     suspend fun logout() {
-        val name = _currentUser.value?.username ?: return
-        runCatching { DiscourseApi.logout(name) }
-        _currentUser.value = null
+        val token = SessionStore.token ?: return
+        reject(token)
+        runCatching { DiscourseApi.logout(token) }
     }
 }

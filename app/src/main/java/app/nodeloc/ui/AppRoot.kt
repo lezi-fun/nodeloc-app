@@ -1,187 +1,144 @@
 package app.nodeloc.ui
 
-import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.rememberDrawerState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.platform.LocalContext
-import app.nodeloc.data.AppUpdateManager
-import app.nodeloc.data.DiscourseApi
-import app.nodeloc.data.ProvideMessageBus
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import app.nodeloc.BuildConfig
+import app.nodeloc.data.*
+import app.nodeloc.data.model.CategoryDto
 import app.nodeloc.data.model.TopicDto
+import app.nodeloc.data.v1.*
 import app.nodeloc.ui.components.AppUpdateDialog
 import app.nodeloc.ui.components.NodeLocDrawer
-import app.nodeloc.ui.screens.CreateTopicScreen
-import app.nodeloc.ui.screens.LoginScreen
-import app.nodeloc.ui.screens.NotificationsScreen
-import app.nodeloc.ui.screens.SearchScreen
-import app.nodeloc.ui.screens.SettingsScreen
-import app.nodeloc.ui.screens.TopicDetailScreen
-import app.nodeloc.ui.screens.TopicListScreen
-import app.nodeloc.ui.screens.UserProfileScreen
-import androidx.core.content.ContextCompat
+import app.nodeloc.ui.screens.*
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.*
 
 @Composable
 fun AppRoot(
     openNotifications: Boolean = false,
     onNotificationsOpened: () -> Unit = {},
 ) {
-    ProvideMessageBus {
-        AppRootContent(openNotifications, onNotificationsOpened)
-    }
-}
-
-@Composable
-private fun AppRootContent(
-    openNotifications: Boolean,
-    onNotificationsOpened: () -> Unit,
-) {
-    var detailJson by rememberSaveable { mutableStateOf<String?>(null) }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var loginOpen by rememberSaveable { mutableStateOf(false) }
-    var createTopicOpen by rememberSaveable { mutableStateOf(false) }
-    var profileUsername by rememberSaveable { mutableStateOf<String?>(null) }
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var notificationsOpen by rememberSaveable { mutableStateOf(false) }
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {}
+    val scope = rememberCoroutineScope()
+    val me by SessionRepo.currentUser.collectAsState()
+    val home = remember(me?.id) { HomeState() }
+    val prefs = remember { ReadingPreferences(context.applicationContext) }
+    var stack by rememberSaveable { mutableStateOf(listOf("home")) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val holder = rememberSaveableStateHolder()
+    fun push(page: String) {
+        if (stack.last() != page) stack = stack + page
+    }
+    fun pop() {
+        if (stack.size > 1) stack = stack.dropLast(1)
+    }
+    fun topic(id: Long) = push("topic/" + DetailArgs(id, "", 0, false).toJson())
+    fun node(category: CategoryDto) {
+        home.filter(node = category.slug, label = category.name)
+        stack = listOf("home")
+    }
+    fun chat() = push(if (me == null) "login" else "chat")
 
-    LaunchedEffect(Unit) {
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) { AppUpdateManager.checkForUpdates(BuildConfig.VERSION_NAME, scope) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, me?.id) {
+        if (me != null) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { DiscourseApi.listen() }
+    }
+    LaunchedEffect(me?.id) {
+        if (me == null) {
+            if (stack.any { it == "chat" || it == "notifications" || it == "create" }) stack = listOf("home", "login")
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            SessionRepo.refresh()
         }
     }
-
     LaunchedEffect(openNotifications) {
         if (openNotifications) {
-            notificationsOpen = true
+            push(if (me != null) "notifications" else "login")
             onNotificationsOpened()
         }
     }
-
-    BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
-    BackHandler(enabled = profileUsername != null && !notificationsOpen && !drawerState.isOpen) { profileUsername = null }
-    BackHandler(
-        enabled = notificationsOpen && !drawerState.isOpen,
-    ) { notificationsOpen = false }
-    BackHandler(
-        enabled = detailJson != null && !notificationsOpen && profileUsername == null && !drawerState.isOpen,
-    ) { detailJson = null }
-    BackHandler(
-        enabled = searchOpen && !notificationsOpen && detailJson == null && profileUsername == null && !drawerState.isOpen,
-    ) { searchOpen = false }
-    BackHandler(
-        enabled = loginOpen && !notificationsOpen && detailJson == null && !searchOpen &&
-            profileUsername == null && !drawerState.isOpen,
-    ) { loginOpen = false }
-    BackHandler(
-        enabled = createTopicOpen && !notificationsOpen && detailJson == null && !searchOpen && !loginOpen &&
-            profileUsername == null && !drawerState.isOpen,
-    ) { createTopicOpen = false }
-    BackHandler(
-        enabled = settingsOpen && !notificationsOpen && detailJson == null && !searchOpen && !loginOpen &&
-            !createTopicOpen && profileUsername == null && !drawerState.isOpen,
-    ) { settingsOpen = false }
-
+    BackHandler(drawer.isOpen || stack.size > 1 || home.filterName.isNotEmpty()) {
+        when {
+            drawer.isOpen -> scope.launch { drawer.close() }
+            stack.size > 1 -> pop()
+            else -> { home.filterName = ""; home.selected = FeedQuery(Feed.Recommended) }
+        }
+    }
     ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = false,
+        drawerState = drawer, gesturesEnabled = drawer.isOpen,
         drawerContent = {
             NodeLocDrawer(
-                onClose = { scope.launch { drawerState.close() } },
-                onOpenLogin = { loginOpen = true },
-                onOpenTopicId = { id -> detailJson = DetailArgs(id, "", 0, false).toJson() },
-                onOpenProfile = { username -> profileUsername = username },
-                onOpenSettings = { settingsOpen = true },
-                onOpenChat = {
-                    context.startActivity(
-                        Intent(context, app.nodeloc.MiniAppActivity::class.java)
-                            .putExtra("url", "${DiscourseApi.BASE}/chat")
-                            .putExtra("name", "聊天"),
-                    )
-                },
+                onClose = { scope.launch { drawer.close() } },
+                onOpenLogin = { push("login") },
+                onOpenTopicId = ::topic,
+                onOpenProfile = { push("user/$it") },
+                onOpenSettings = { push("settings") },
+                onOpenChat = ::chat,
+                onNode = ::node,
+                onTag = { home.filter(tag = it, label = "#$it") },
+                onHome = { home.filterName = ""; home.selected = FeedQuery(Feed.Recommended) },
             )
         },
     ) {
-        val d = detailJson?.let { runCatching { DetailArgs.fromJson(it) }.getOrNull() }
-        when {
-            notificationsOpen -> NotificationsScreen(
-                onBack = { notificationsOpen = false },
-                onOpenTopic = { topicId ->
-                    notificationsOpen = false
-                    detailJson = DetailArgs(topicId, "", 0, false).toJson()
-                },
-            )
-            settingsOpen -> SettingsScreen(
-                onBack = { settingsOpen = false },
-                onLogout = {
-                    settingsOpen = false
-                    detailJson = null
-                    profileUsername = null
-                    loginOpen = true
+        AnimatedContent(targetState = stack.lastIndex to stack.last(), modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val step = if (targetState.first > initialState.first) 1 else -1
+                (fadeIn(tween(185)) + slideInHorizontally(tween(240)) { step * it / 8 }) togetherWith
+                    (fadeOut(tween(125)) + slideOutHorizontally(tween(185)) { -step * it / 14 })
+            }, label = "navigation") { (index, route) ->
+            val key = "$index/$route"
+            val latestStack by rememberUpdatedState(stack)
+            DisposableEffect(key) {
+                onDispose { if (latestStack.getOrNull(index) != route) holder.removeState(key) }
+            }
+            holder.SaveableStateProvider(key) {
+                val back: () -> Unit = { if (stack.last() == route) pop() }
+                when (route.substringBefore('/')) {
+                    "notifications" -> NotificationsScreen(back, ::topic, ::chat)
+                    "settings" -> SettingsScreen(prefs, back) {
+                        stack = listOf("home")
+                        scope.launch { SessionRepo.logout() }
+                    }
+                    "user" -> UserProfileScreen(route.substringAfter('/'), back, ::topic)
+                    "topic" -> TopicDetailScreen(DetailArgs.fromJson(route.substringAfter('/')), back,
+                        onOpenLogin = { push("login") }, onOpenProfile = { push("user/$it") })
+                    "search" -> SearchScreen(back, { push("topic/" + DetailArgs.of(it).toJson()) }, { push("user/$it") }, ::node)
+                    "login" -> LoginScreen(back)
+                    "chat" -> ChatScreen(back)
+                    "create" -> CreateTopicScreen(back) { id -> pop(); topic(id) }
+                    else -> TopicListScreen(
+                        home, prefs.compact, prefs.images,
+                        onOpenDrawer = { scope.launch { drawer.open() } },
+                        onOpenSearch = { push("search") },
+                        onOpenTopic = { push("topic/" + DetailArgs.of(it).toJson()) },
+                        onOpenLogin = { push("login") },
+                        onOpenCreateTopic = { push("create") },
+                        onOpenNotifications = { push("notifications") },
+                        onOpenNotificationTopic = ::topic, onOpenChat = ::chat,
+                    )
                 }
-            )
-            profileUsername != null -> UserProfileScreen(
-                username = profileUsername!!,
-                onBack = { profileUsername = null },
-                onOpenTopic = { topicId -> detailJson = DetailArgs(topicId, "", 0, false).toJson() },
-            )
-            d != null -> TopicDetailScreen(
-                args = d,
-                onBack = { detailJson = null },
-                onOpenLogin = { loginOpen = true },
-                onOpenProfile = { username -> profileUsername = username },
-            )
-            searchOpen -> SearchScreen(
-                onBack = { searchOpen = false },
-                onOpenTopic = { t: TopicDto -> detailJson = DetailArgs.of(t).toJson() },
-                onOpenProfile = { username -> profileUsername = username },
-            )
-            loginOpen -> LoginScreen(onBack = { loginOpen = false })
-            createTopicOpen -> CreateTopicScreen(
-                onBack = { createTopicOpen = false },
-                onCreated = { topicId ->
-                    createTopicOpen = false
-                    detailJson = DetailArgs(topicId, "", 0, false).toJson()
-                },
-            )
-            else -> TopicListScreen(
-                onOpenDrawer = { scope.launch { drawerState.open() } },
-                onOpenSearch = { searchOpen = true },
-                onOpenTopic = { t: TopicDto -> detailJson = DetailArgs.of(t).toJson() },
-                onOpenLogin = { loginOpen = true },
-                onOpenCreateTopic = { createTopicOpen = true },
-                onOpenNotifications = { notificationsOpen = true },
-                onOpenNotificationTopic = { topicId ->
-                    detailJson = DetailArgs(topicId, "", 0, false).toJson()
-                },
-            )
+            }
         }
     }
 

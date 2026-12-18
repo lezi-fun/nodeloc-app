@@ -3,6 +3,7 @@ package app.nodeloc.data
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -15,8 +16,8 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 class ApiException(val code: Int, val errorType: String? = null, message: String) : RuntimeException(message)
 
-/** 登录时服务端要求两步验证(TOTP),[secondFactorToken] 为二次提交所需临时凭据 */
-class SecondFactorRequiredException(val secondFactorToken: String) :
+/** 登录时服务端要求两步验证，第二次请求提交 code */
+class SecondFactorRequiredException :
     RuntimeException("该账号已开启两步验证")
 
 private val errorJson = Json { ignoreUnknownKeys = true }
@@ -34,9 +35,12 @@ fun httpError(code: Int, body: String? = null): ApiException {
     if (!body.isNullOrBlank()) {
         runCatching {
             val obj = errorJson.parseToJsonElement(body).jsonObject
-            errorType = obj["error_type"]?.jsonPrimitive?.contentOrNull
-            serverMessage = obj["errors"]?.jsonArray?.firstOrNull()?.let { errorElementMessage(it) }
-                ?: obj["error"]?.jsonPrimitive?.contentOrNull
+            val fault = obj["error"] as? JsonObject
+            errorType = fault?.get("code")?.jsonPrimitive?.contentOrNull ?: obj["error_type"]?.jsonPrimitive?.contentOrNull
+            serverMessage = (fault?.get("fields") as? JsonObject)?.values?.firstOrNull()?.let { errorElementMessage(it) }
+                ?: fault?.get("message")?.jsonPrimitive?.contentOrNull
+                ?: obj["errors"]?.jsonArray?.firstOrNull()?.let { errorElementMessage(it) }
+                ?: (obj["error"] as? JsonPrimitive)?.contentOrNull
                 ?: obj["message"]?.jsonPrimitive?.contentOrNull
         }
     }
@@ -44,8 +48,8 @@ fun httpError(code: Int, body: String? = null): ApiException {
         code,
         errorType,
         when (code) {
-            401 -> "请先登录后再操作"
-            403 -> serverMessage ?: "您没有访问该资源的能力"
+            401 -> serverMessage ?: "请先登录后再操作"
+            403 -> serverMessage ?: "无权访问该内容"
             404 -> serverMessage ?: "找不到请求的 URL 或资源。"
             429 -> "请求过于频繁，请稍后再试"
             in 500..599 -> "服务暂时不可用($code)"

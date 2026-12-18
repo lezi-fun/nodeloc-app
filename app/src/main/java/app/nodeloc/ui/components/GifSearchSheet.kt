@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -42,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import app.nodeloc.data.DiscourseApi
 import app.nodeloc.data.model.GifResultDto
 import app.nodeloc.ui.theme.LocalNodelocColors
 import coil.compose.AsyncImage
@@ -51,11 +50,11 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
- * 对齐官网工具栏"插入 GIF"按钮:经站点后端代理的 KLIPY 搜索(GET /gifs/search.json)。
+ * 对齐官网工具栏"插入 GIF"按钮:使用独立的 KLIPY 客户端。
  * 选中后交由 [onPick] 拼出官网同款 markdown ![标题|宽x高](webp地址),不在这里处理插入逻辑,
  * 方便回复栏和创建话题两处复用同一套 MarkdownEditing 逻辑。
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
 fun GifSearchSheet(onDismiss: () -> Unit, onPick: (GifResultDto) -> Unit) {
     val nc = LocalNodelocColors.current
@@ -73,8 +72,8 @@ fun GifSearchSheet(onDismiss: () -> Unit, onPick: (GifResultDto) -> Unit) {
                 if (q.isBlank()) { results = emptyList(); errorMsg = null; return@collectLatest }
                 loading = true
                 errorMsg = null
-                runCatching { DiscourseApi.gifSearch(q) }
-                    .onSuccess { results = it.results }
+                runCatching { app.nodeloc.data.GifSearch.find(q) }
+                    .onSuccess { results = it }
                     .onFailure { errorMsg = it.message ?: "搜索失败" }
                 loading = false
             }
@@ -87,7 +86,7 @@ fun GifSearchSheet(onDismiss: () -> Unit, onPick: (GifResultDto) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.ArrowBack, "关闭", tint = nc.onSurfaceVariant)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "关闭", tint = nc.onSurfaceVariant)
                 }
                 OutlinedTextField(
                     value = query,

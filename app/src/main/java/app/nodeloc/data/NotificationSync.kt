@@ -27,7 +27,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
-/** 检查 Discourse 通知并投递 Android 系统通知，按通知 ID 去重。 */
+/** 检查 NodeLoc 通知并投递 Android 系统通知，按通知 ID 去重。 */
 object NotificationSync {
     private const val CHANNEL_ID = "site_notifications"
     private const val SYSTEM_NOTIFICATION_ID = 4001
@@ -69,8 +69,14 @@ object NotificationSync {
             createChannel(context)
             if (!canPostNotifications(context)) return@withLock true
 
+            val account = SessionStore.token ?: return@withLock true
             val response = runCatching { DiscourseApi.notifications() }.getOrNull() ?: return@withLock false
+            if (account != SessionStore.token) return@withLock true
             val lastId = SessionStore.lastNotifiedNotificationId()
+            if (lastId < 0) {
+                SessionStore.markNotificationNotified(response.notifications.maxOfOrNull { it.id } ?: 0L)
+                return@withLock true
+            }
             val fresh = response.notifications
                 .asSequence()
                 .filter { !it.read && it.id > lastId }

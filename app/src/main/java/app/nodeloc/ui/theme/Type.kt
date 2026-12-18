@@ -24,7 +24,7 @@ private val Montserrat = FontFamily(
 
 val NodelocTypography = Typography().withFontFamily(Montserrat)
 
-/** Montserrat 字形 + 整体字号较 Material 默认下调一档,贴近官网移动端观感 */
+/** 保持标题、摘要和辅助信息的层次，给中文正文留足行距。 */
 private fun Typography.withFontFamily(f: FontFamily) = copy(
     displayLarge = displayLarge.copy(fontFamily = f),
     displayMedium = displayMedium.copy(fontFamily = f),
@@ -33,12 +33,12 @@ private fun Typography.withFontFamily(f: FontFamily) = copy(
     headlineMedium = headlineMedium.copy(fontFamily = f),
     headlineSmall = headlineSmall.copy(fontFamily = f, fontSize = 23.sp, lineHeight = 29.sp),
     titleLarge = titleLarge.copy(fontFamily = f, fontSize = 19.sp, lineHeight = 25.sp),
-    titleMedium = titleMedium.copy(fontFamily = f, fontSize = 15.sp, lineHeight = 22.sp),
-    titleSmall = titleSmall.copy(fontFamily = f, fontSize = 13.sp, lineHeight = 19.sp),
-    bodyLarge = bodyLarge.copy(fontFamily = f, fontSize = 15.sp, lineHeight = 22.sp),
-    bodyMedium = bodyMedium.copy(fontFamily = f, fontSize = 13.sp, lineHeight = 19.sp),
-    bodySmall = bodySmall.copy(fontFamily = f, fontSize = 11.sp, lineHeight = 16.sp),
+    titleMedium = titleMedium.copy(fontFamily = f, fontSize = 16.sp, lineHeight = 24.sp),
+    titleSmall = titleSmall.copy(fontFamily = f, fontSize = 14.sp, lineHeight = 21.sp),
+    bodyLarge = bodyLarge.copy(fontFamily = f, fontSize = 16.sp, lineHeight = 24.sp),
+    bodyMedium = bodyMedium.copy(fontFamily = f, fontSize = 14.sp, lineHeight = 21.sp),
+    bodySmall = bodySmall.copy(fontFamily = f, fontSize = 12.sp, lineHeight = 18.sp),
     labelLarge = labelLarge.copy(fontFamily = f, fontSize = 13.sp, lineHeight = 18.sp),
-    labelMedium = labelMedium.copy(fontFamily = f, fontSize = 11.sp, lineHeight = 15.sp),
-    labelSmall = labelSmall.copy(fontFamily = f, fontSize = 10.sp, lineHeight = 14.sp),
+    labelMedium = labelMedium.copy(fontFamily = f, fontSize = 12.sp, lineHeight = 17.sp),
+    labelSmall = labelSmall.copy(fontFamily = f, fontSize = 11.sp, lineHeight = 16.sp),
 )

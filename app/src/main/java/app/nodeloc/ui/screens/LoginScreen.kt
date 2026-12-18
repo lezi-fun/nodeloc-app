@@ -48,9 +48,14 @@ import app.nodeloc.R
 import app.nodeloc.data.ApiException
 import app.nodeloc.data.SecondFactorRequiredException
 import app.nodeloc.data.SessionRepo
-import app.nodeloc.data.model.AuthProviderDto
 import app.nodeloc.ui.components.LoadingMark
-import app.nodeloc.ui.components.OAuthLoginDialog
+import app.nodeloc.ui.components.CaptchaDialog
+import app.nodeloc.data.DiscourseApi
+import app.nodeloc.data.v1.ApiAuthProvider
+import app.nodeloc.data.v1.CaptchaConfig
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import app.nodeloc.ui.theme.LocalNodelocColors
 import kotlinx.coroutines.launch
 
@@ -61,47 +66,47 @@ fun LoginScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var username by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var totp by rememberSaveable { mutableStateOf("") }
-    var secondFactorToken by rememberSaveable { mutableStateOf<String?>(null) }
+    var password by remember { mutableStateOf("") }
+    var totp by remember { mutableStateOf("") }
+    var needsCode by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    // 非空表示正在用该提供商走应用内 OAuth
-    var oauthProvider by remember { mutableStateOf<AuthProviderDto?>(null) }
-
-    // 第三方登录提供商（硬编码，因为 API 端点需要权限）
-    val authProviders = remember {
-        listOf(
-            AuthProviderDto(name = "google_oauth2", prettyName = "Google"),
-            AuthProviderDto(name = "github", prettyName = "GitHub"),
-            AuthProviderDto(name = "twitter", prettyName = "X"),
-            AuthProviderDto(name = "telegram", prettyName = "Telegram"),
-        )
+    var challenge by remember { mutableStateOf<CaptchaConfig?>(null) }
+    var providers by remember { mutableStateOf<List<ApiAuthProvider>>(emptyList()) }
+    val authProviders = providers + ApiAuthProvider("web", "在浏览器中登录", url = "${DiscourseApi.BASE}/login")
+    val user by SessionRepo.currentUser.collectAsState()
+    LaunchedEffect(user) { if (user != null) onBack() }
+    LaunchedEffect(Unit) {
+        providers = runCatching { DiscourseApi.authProviders() }.getOrDefault(emptyList()).filter { !it.url.isNullOrBlank() }
     }
 
-    fun submit() {
+    fun submit(token: String? = null) {
         if (busy) return
         busy = true
         error = null
         scope.launch {
             try {
-                SessionRepo.login(
-                    login = username.trim(),
-                    password = password,
-                    secondFactorToken = secondFactorToken,
-                    totp = totp.takeIf { it.isNotBlank() },
-                )
-                onBack()
-                return@launch
+                if (!needsCode && token == null) {
+                    val config = DiscourseApi.captcha()
+                    if (config.enabled && config.actions["login"] == true && config.loginMode == "always") {
+                        challenge = config
+                        return@launch
+                    }
+                }
+                SessionRepo.login(username.trim(), password, totp.takeIf { needsCode }, token)
             } catch (e: SecondFactorRequiredException) {
-                secondFactorToken = e.secondFactorToken
+                needsCode = true
                 error = e.message
             } catch (e: ApiException) {
+                if (e.errorType in listOf("captcha_required", "captcha_invalid")) {
+                    challenge = runCatching { DiscourseApi.captcha() }.getOrNull()
+                }
                 error = e.message
-            } catch (e: Throwable) {
-                error = e.message ?: "网络错误"
+            } catch (e: Exception) {
+                error = "登录失败，请重试或使用浏览器登录"
+            } finally {
+                busy = false
             }
-            busy = false
         }
     }
 
@@ -132,7 +137,7 @@ fun LoginScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(32.dp))
             OutlinedTextField(
                 value = username,
-                onValueChange = { username = it },
+                onValueChange = { username = it; needsCode = false; totp = "" },
                 singleLine = true,
                 label = { Text("用户名或邮箱") },
                 shape = RoundedCornerShape(14.dp),
@@ -142,7 +147,7 @@ fun LoginScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = { password = it; needsCode = false; totp = "" },
                 singleLine = true,
                 label = { Text("密码") },
                 shape = RoundedCornerShape(14.dp),
@@ -152,7 +157,7 @@ fun LoginScreen(onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
             // 两步验证:服务端返回 second_factor_required 后出现
-            if (secondFactorToken != null) {
+            if (needsCode) {
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
                     value = totp,
@@ -177,8 +182,8 @@ fun LoginScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(24.dp))
             Button(
-                onClick = ::submit,
-                enabled = !busy && username.isNotBlank() && password.isNotBlank() && (secondFactorToken == null || totp.length == 6),
+                onClick = { submit() },
+                enabled = !busy && username.isNotBlank() && password.isNotBlank() && (!needsCode || totp.length == 6),
                 shape = RoundedCornerShape(24.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = nc.primary, contentColor = nc.onPrimary),
                 modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -207,15 +212,19 @@ fun LoginScreen(onBack: () -> Unit) {
                     Box(Modifier.weight(1f).height(1.dp).background(nc.outlineVariant))
                 }
 
-                // 第三方登录按钮:在应用内 WebView 里完成授权,不跳外部浏览器
+                // 通过浏览器授权，回到应用后用 PKCE 验证码换取会话。
                 authProviders.forEach { provider ->
                     OutlinedButton(
-                        onClick = { oauthProvider = provider },
+                        onClick = { runCatching {
+                                val url = provider.url.orEmpty()
+                                val start = if (url.startsWith("/")) DiscourseApi.BASE + url else url
+                                CustomTabsIntent.Builder().build().launchUrl(context, SessionRepo.authorizationUrl(start))
+                            }.onFailure { error = "无法打开浏览器，请检查登录方式" } },
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = nc.primary),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
-                        Text(provider.prettyName ?: provider.title ?: provider.name)
+                        Text(provider.label ?: provider.name)
                     }
                     Spacer(Modifier.height(12.dp))
                 }
@@ -223,23 +232,11 @@ fun LoginScreen(onBack: () -> Unit) {
         }
     }
 
-    oauthProvider?.let { provider ->
-        OAuthLoginDialog(
-            providerName = provider.name,
-            providerLabel = provider.prettyName ?: provider.title ?: provider.name,
-            onDismiss = { oauthProvider = null },
-            onAuthenticated = { cookieHeader ->
-                oauthProvider = null
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching { SessionRepo.adoptWebViewSession(cookieHeader) }
-                        .onSuccess { onBack() }
-                        .onFailure { error = it.message ?: "第三方登录失败，请重试" }
-                    busy = false
-                }
-            },
-        )
+    challenge?.let { config ->
+        CaptchaDialog(config, onDismiss = { challenge = null }) {
+            challenge = null
+            submit(it)
+        }
     }
 }
 

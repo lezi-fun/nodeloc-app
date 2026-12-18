@@ -95,8 +95,8 @@ fun EditPostDialog(post: PostDto, onDismiss: () -> Unit, onEdited: (PostDto) -> 
         saving = true
         errorMsg = null
         scope.launch {
-            runCatching { DiscourseApi.editPost(post.id, post.topicId, newRaw, originalRaw) }
-                .onSuccess { onEdited(it) }
+            runCatching { DiscourseApi.editPost(post.id, newRaw) }
+                .onSuccess { onEdited(post.copy(raw = newRaw, cooked = MarkdownPreview.toHtml(newRaw), isLocalized = false)) }
                 .onFailure { errorMsg = it.message ?: "保存失败，请稍后再试" }
             saving = false
         }
@@ -120,7 +120,7 @@ fun EditPostDialog(post: PostDto, onDismiss: () -> Unit, onEdited: (PostDto) -> 
             MarkdownToolbar(
                 onAction = { action ->
                     when (action) {
-                        MarkdownAction.Gif -> gifSheetOpen = true
+                        MarkdownAction.Gif -> if (app.nodeloc.data.GifSearch.configured) gifSheetOpen = true else filePicker.launch("image/gif")
                         MarkdownAction.Emoji -> emojiSheetOpen = true
                         MarkdownAction.Attachment -> filePicker.launch("*/*")
                         MarkdownAction.TogglePreview -> {
@@ -159,14 +159,15 @@ fun EditPostDialog(post: PostDto, onDismiss: () -> Unit, onEdited: (PostDto) -> 
     })
 }
 
-suspend fun uploadEditorFile(context: Context, uri: android.net.Uri): String {
-    val file = java.io.File(context.cacheDir, "nodeloc-upload-${System.currentTimeMillis()}")
+suspend fun uploadEditorFile(context: Context, uri: android.net.Uri): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+    val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+    val file = java.io.File.createTempFile("nodeloc-upload-", ".$extension", context.cacheDir)
     try {
         context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use(input::copyTo) }
             ?: throw IllegalStateException("无法读取所选文件")
-        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
         val response = DiscourseApi.uploadAttachment(file, mime)
-        return response.shortUrl ?: response.url ?: throw IllegalStateException(response.error ?: "服务器未返回附件地址")
+        response.shortUrl ?: response.url ?: throw IllegalStateException(response.error ?: "服务器未返回附件地址")
     } finally {
         file.delete()
     }

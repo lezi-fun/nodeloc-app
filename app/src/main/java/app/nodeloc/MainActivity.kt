@@ -1,6 +1,8 @@
 package app.nodeloc
 
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
+import app.nodeloc.data.SessionRepo
 import androidx.compose.runtime.mutableStateOf
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +22,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         openNotifications.value = intent.getBooleanExtra("open_notifications", false)
+        if (savedInstanceState == null) handleLogin(intent)
         setContent {
             NodelocTheme {
                 AppRoot(
@@ -33,8 +36,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleLogin(intent)
         if (intent.getBooleanExtra("open_notifications", false)) {
             openNotifications.value = true
+        }
+    }
+
+    private fun handleLogin(intent: android.content.Intent) {
+        val uri = intent.data ?: return
+        if (uri.scheme != "nodeloc" || uri.authority != "auth") return
+        intent.data = null
+        lifecycleScope.launch {
+            runCatching { SessionRepo.completeLogin(uri) }.onFailure {
+                android.widget.Toast.makeText(this@MainActivity, it.message ?: "登录失败", android.widget.Toast.LENGTH_LONG).show()
+            }
         }
     }
 

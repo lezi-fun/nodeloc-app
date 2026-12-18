@@ -92,13 +92,13 @@ object AppUpdateManager {
                     .header("Accept", "application/vnd.github.v3+json")
                     .build()
 
-                val response = client.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "Failed to check updates: ${response.code}")
-                    return@launch
+                val body = client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        Log.w(TAG, "Failed to check updates: ${response.code}")
+                        return@launch
+                    }
+                    response.body?.string() ?: return@launch
                 }
-
-                val body = response.body?.string() ?: return@launch
                 val release = json.decodeFromString<GitHubRelease>(body)
 
                 // 只认版本号形状的 tag;build-<hash> 这类自动构建直接跳过
@@ -151,24 +151,18 @@ object AppUpdateManager {
      * 比较版本号
      * @return true 如果 newVer > currentVer
      */
-    private fun isNewerVersion(newVer: String, currentVer: String): Boolean {
-        try {
-            val newParts = newVer.split(".").map { it.toIntOrNull() ?: 0 }
-            val currentParts = currentVer.split(".").map { it.toIntOrNull() ?: 0 }
-
-            val maxLength = maxOf(newParts.size, currentParts.size)
-            for (i in 0 until maxLength) {
-                val newPart = newParts.getOrNull(i) ?: 0
-                val currentPart = currentParts.getOrNull(i) ?: 0
-
-                if (newPart > currentPart) return true
-                if (newPart < currentPart) return false
-            }
-            return false
-        } catch (e: Exception) {
-            Log.e(TAG, "Error comparing versions", e)
-            return false
+    internal fun isNewerVersion(newVer: String, currentVer: String): Boolean {
+        fun parts(version: String) = version.removePrefix("v").substringBefore('+')
+            .substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val latest = parts(newVer)
+        val installed = parts(currentVer)
+        for (i in 0 until maxOf(latest.size, installed.size)) {
+            val a = latest.getOrElse(i) { 0 }
+            val b = installed.getOrElse(i) { 0 }
+            if (a != b) return a > b
         }
+        // A matching stable release supersedes a development build.
+        return '-' in currentVer.substringBefore('+') && '-' !in newVer
     }
 
     /**

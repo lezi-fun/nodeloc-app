@@ -3,6 +3,11 @@ package app.nodeloc.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,10 +62,7 @@ import app.nodeloc.ui.components.MarkdownToolbar
 import app.nodeloc.ui.theme.LocalNodelocColors
 import kotlinx.coroutines.launch
 
-/**
- * 对齐官网"新建话题"编辑器:节点选择 + 标题 + 正文(Markdown 工具栏),
- * 发布走 POST /posts 同一端点(title+raw+category,不带 topic_id 即视为新建话题)。
- */
+/** 依照所选节点的发帖规则构建话题和标签。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateTopicScreen(onBack: () -> Unit, onCreated: (Long) -> Unit) {
@@ -69,10 +71,11 @@ fun CreateTopicScreen(onBack: () -> Unit, onCreated: (Long) -> Unit) {
     val context = LocalContext.current
 
     var categories by remember { mutableStateOf<List<CategoryDto>>(emptyList()) }
-    var selectedCategory by remember { mutableStateOf<CategoryDto?>(null) }
+    var selectedSlug by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCategory = categories.find { it.slug == selectedSlug }
     var categoryMenuOpen by remember { mutableStateOf(false) }
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf(TextFieldValue("")) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var body by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
     var submitting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var gifSheetOpen by remember { mutableStateOf(false) }
@@ -97,7 +100,20 @@ fun CreateTopicScreen(onBack: () -> Unit, onCreated: (Long) -> Unit) {
         categories = SiteRepo.categories().values.sortedBy { it.position }
     }
 
-    val canSubmit = title.trim().length >= 3 && body.text.trim().length >= 3 && selectedCategory != null && !submitting
+    var tagText by rememberSaveable(selectedSlug) { mutableStateOf("") }
+    var policy by remember(selectedCategory) { mutableStateOf<app.nodeloc.data.v1.ApiNodePosting?>(null) }
+    var checking by remember(selectedCategory) { mutableStateOf(selectedCategory != null) }
+    val contextForToast = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(selectedCategory) {
+        val category = selectedCategory ?: return@LaunchedEffect
+        policy = runCatching { DiscourseApi.posting(category.slug) }.getOrNull()
+        checking = false
+    }
+    val tokens = if (policy?.tagsRestricted == true) tagText.split(',') else tagText.split(',', '，', ' ')
+    val tags = tokens.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    val validTags = tags.size >= (policy?.minTags ?: 0) &&
+        (policy?.tagsRestricted != true || tags.all { it in policy!!.tagOptions })
+    val canSubmit = !checking && !uploading && validTags && title.trim().length >= 3 && body.text.trim().length >= 3 && selectedCategory != null && !submitting
 
     fun submit() {
         val category = selectedCategory ?: return
@@ -105,8 +121,16 @@ fun CreateTopicScreen(onBack: () -> Unit, onCreated: (Long) -> Unit) {
         submitting = true
         errorMsg = null
         scope.launch {
-            runCatching { DiscourseApi.createTopic(title.trim(), body.text.trim(), category.id) }
-                .onSuccess { topicId -> onCreated(topicId) }
+            runCatching { DiscourseApi.createTopic(title.trim(), body.text.trim(), category.slug, tags) }
+                .onSuccess { result ->
+                    val id = result.topic?.id
+                    if (result.held || id == null || id <= 0) {
+                        android.widget.Toast.makeText(contextForToast,
+                            if (result.held) "已提交，等待审核" else "已提交，请在个人主页查看",
+                            android.widget.Toast.LENGTH_LONG).show()
+                        onBack()
+                    } else onCreated(id.toLong())
+                }
                 .onFailure { errorMsg = it.message ?: "发布失败，请稍后再试" }
             submitting = false
         }
@@ -166,7 +190,37 @@ fun CreateTopicScreen(onBack: () -> Unit, onCreated: (Long) -> Unit) {
             CategoryPickerSheet(
                 categories = categories,
                 onDismiss = { categoryMenuOpen = false },
-                onPick = { cat -> selectedCategory = cat; categoryMenuOpen = false },
+                onPick = { cat -> selectedSlug = cat.slug; categoryMenuOpen = false },
+            )
+        }
+
+        if (selectedCategory != null) {
+            val options = policy?.tagOptions.orEmpty().distinct()
+            if (policy?.tagsRestricted == true && options.isNotEmpty()) {
+                Text("已选择 ${tags.size} 个标签，至少需要 ${policy?.minTags ?: 0} 个",
+                    style = MaterialTheme.typography.labelMedium, color = nc.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp))
+                LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(options, key = { it }) { name ->
+                        val selected = name in tags
+                        FilterChip(selected = selected, onClick = {
+                            tagText = (if (selected) tags - name else tags + name).joinToString(",")
+                        }, label = { Text(name) })
+                    }
+                }
+            } else OutlinedTextField(
+                value = tagText, onValueChange = { tagText = it }, singleLine = true,
+                label = { Text(if (checking) "正在加载标签规则…" else "标签 · 用空格分隔") },
+                supportingText = {
+                    val rule = policy
+                    Text(when {
+                        rule?.tagsRestricted == true -> "此节点没有可选标签"
+                        (rule?.minTags ?: 0) > 0 -> "至少选择 ${rule?.minTags} 个标签"
+                        else -> "可选填"
+                    }, maxLines = 2)
+                },
+                isError = !validTags && tags.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             )
         }
 
@@ -186,7 +240,7 @@ fun CreateTopicScreen(onBack: () -> Unit, onCreated: (Long) -> Unit) {
         MarkdownToolbar(
             onAction = { action ->
                 when (action) {
-                    MarkdownAction.Gif -> gifSheetOpen = true
+                    MarkdownAction.Gif -> if (app.nodeloc.data.GifSearch.configured) gifSheetOpen = true else filePicker.launch("image/gif")
                     MarkdownAction.Emoji -> emojiSheetOpen = true
                     MarkdownAction.Attachment -> filePicker.launch("*/*")
                     MarkdownAction.TogglePreview -> {

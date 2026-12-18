@@ -26,6 +26,9 @@ android {
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersion
+        val klipyKey = providers.environmentVariable("KLIPY_API_KEY").orNull.orEmpty()
+        require(klipyKey.all { it.isLetterOrDigit() || it in "-_" })
+        buildConfigField("String", "KLIPY_KEY", "\"$klipyKey\"")
     }
 
     val ksFile: String = System.getenv("NL_KEYSTORE")
@@ -91,4 +94,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

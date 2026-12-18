@@ -20,7 +20,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.outlined.SentimentSatisfiedAlt
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
-import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Gif
@@ -112,7 +112,7 @@ fun MarkdownToolbar(
         ToolbarButton(Icons.Filled.FormatQuote, "块引用") { onAction(MarkdownAction.Quote) }
         // extras
         Box {
-            ToolbarButton(Icons.Filled.FormatListBulleted, "列表") { listMenu = true }
+            ToolbarButton(Icons.AutoMirrored.Filled.FormatListBulleted, "列表") { listMenu = true }
             ToolbarDropdown(
                 expanded = listMenu,
                 onDismiss = { listMenu = false },

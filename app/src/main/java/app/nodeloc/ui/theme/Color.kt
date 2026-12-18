@@ -2,24 +2,24 @@ package app.nodeloc.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// 官网默认浅色主题
+// 品牌绿与浅暖灰底色
 val ALight = NodelocColors(
-    primary = Color(0xFF009966), onPrimary = Color.White,
-    background = Color(0xFFEDEAE3), onBackground = Color(0xFF222222),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF222222),
-    surfaceVariant = Color(0xFFF8F8F8), onSurfaceVariant = Color(0xFF646464),
-    outlineVariant = Color(0xFFE2DED5),
+    primary = Color(0xFF00815A), onPrimary = Color.White,
+    background = Color(0xFFF3F4F2), onBackground = Color(0xFF1C2522),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF1C2522),
+    surfaceVariant = Color(0xFFF8F8F8), onSurfaceVariant = Color(0xFF5D6663),
+    outlineVariant = Color(0xFFDFE4E0),
     secondaryContainer = Color(0xFFE2F3EC), onSecondaryContainer = Color(0xFF007A52),
     headerBg = Color(0xFFFFFFFF), hot = Color(0xFFC5221F), adminBadge = Color(0xFFB8860B)
 )
 
-// NodeLoc Classic 官网默认深色主题
+// 深色下区分页面底色、内容卡片和输入框
 val BDark = NodelocColors(
     primary = Color(0xFF118A53), onPrimary = Color.White,
-    background = Color(0xFF1E1A15), onBackground = Color(0xFFD5D5D5),
-    surface = Color(0xFF231D16), onSurface = Color(0xFFD5D5D5),
-    surfaceVariant = Color(0xFF2A241D), onSurfaceVariant = Color(0xFFA39684),
-    outlineVariant = Color(0xFF372F24),
-    secondaryContainer = Color(0xFF0E2E22), onSecondaryContainer = Color(0xFF62FEDF),
-    headerBg = Color(0xFF12100D), hot = Color(0xFFE45735), adminBadge = Color(0xFFF5BF03)
+    background = Color(0xFF111615), onBackground = Color(0xFFE2EAE7),
+    surface = Color(0xFF1B2321), onSurface = Color(0xFFE2EAE7),
+    surfaceVariant = Color(0xFF283330), onSurfaceVariant = Color(0xFFA9BBB4),
+    outlineVariant = Color(0xFF35433D),
+    secondaryContainer = Color(0xFF153D30), onSecondaryContainer = Color(0xFF83E6BB),
+    headerBg = Color(0xFF161E1C), hot = Color(0xFFE45735), adminBadge = Color(0xFFF5BF03)
 )
